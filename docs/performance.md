@@ -6,10 +6,9 @@ an Apple M2 Pro with Node 24: documents shaped like CoMapeo observations, in a
 database file with write-ahead logging. None of this has been measured on a
 phone yet, so treat the ratios as a guide to what to measure there.
 
-One thing does not carry over from a Mac by default. SQLite waits for the disk
-on every commit, and macOS answers that wait without really flushing to the
-drive, where Android does flush. The `FULLFSYNC=1` option of the benchmark makes
-macOS flush for real, and the table in the next section uses it.
+One thing does not carry over from a Mac by default: macOS answers a request
+to flush to disk without really flushing to the drive, where Android does
+flush. The `FULLFSYNC=1` option of the benchmark makes macOS flush for real.
 
 ## Where the time goes
 
@@ -24,35 +23,33 @@ small batches write the same pages again and again.
 
 ## What a consumer can do
 
-Most of the gain available is here, not in this package. New documents indexed
-per second, with real disk flushes (`FULLFSYNC=1`):
-
-| `synchronous`    | Batches of 100 | Batches of 1,000 |
-| ---------------- | -------------- | ---------------- |
-| `FULL` (default) | 12,300         | 53,300           |
-| `NORMAL`         | 33,600         | 68,300           |
-
 In rough order of effect:
 
-1. **Index more documents per transaction.** Each commit has a fixed cost (the
-   flush) and rewrites the pages it touched. `batch()` is a better-sqlite3
-   transaction, so calls made inside an outer `db.transaction()` join it rather
-   than committing separately. If one incoming batch is split by document type
-   across several indexers, wrapping those calls in one outer transaction means
-   one commit, not one per type.
-2. **`PRAGMA synchronous = NORMAL`.** In write-ahead mode this stops SQLite
-   flushing on every commit; it flushes at checkpoints instead. The trade-off:
-   after a power cut or a crash of the operating system the last few
-   transactions can be missing (the database is not corrupted, and a crash of
-   the app alone loses nothing). That is only safe if whatever records "these
-   entries have been indexed" can't get ahead of the database, or if the index
-   is rebuilt when it does.
-3. **Create the backlinks table `WITHOUT ROWID`.** It then needs one b-tree
+1. **Index more documents per transaction.** Each commit rewrites the pages it
+   touched, so fewer, larger commits write less. Going from batches of 100 to
+   1,000 indexes new documents about 60% faster (45,000 to 73,000 per second),
+   and about twice as fast with real flushes (see the table below); batches of
+   10 are about 30% slower. `batch()` is a better-sqlite3 transaction, so calls
+   made inside an outer `db.transaction()` join it rather than committing
+   separately. If one incoming batch is split by document type across several
+   indexers, wrapping those calls in one outer transaction means one commit,
+   not one per type.
+2. **Create the backlinks table `WITHOUT ROWID`.** It then needs one b-tree
    where an ordinary table needs two. Measured at 5–10% for edits, and within
    noise for new documents, which write no backlinks. An existing table has to
    be recreated to change this.
-4. **Avoid extra indexes on the document table** unless queries need them: each
+3. **Avoid extra indexes on the document table** unless queries need them: each
    one is more pages to write per document.
+4. **Leave `PRAGMA synchronous` alone.** better-sqlite3 is built to use `NORMAL`
+   in write-ahead mode, where SQLite's own default is `FULL`. `NORMAL` flushes
+   at checkpoints, not on every commit. Setting `FULL` costs a flush per commit.
+
+New documents indexed per second, with real disk flushes (`FULLFSYNC=1`):
+
+| `synchronous`                 | Batches of 100 | Batches of 1,000 |
+| ----------------------------- | -------------- | ---------------- |
+| `NORMAL` (the default in WAL) | 33,600         | 68,300           |
+| `FULL`                        | 12,300         | 53,300           |
 
 `WITHOUT ROWID` is not a clear win for the document table itself: SQLite
 recommends it only for small rows, and CoMapeo documents are not small.
@@ -71,7 +68,7 @@ recommends it only for small rows, and CoMapeo documents are not small.
 npm install --prefix bench   # once: installs the previous release to compare
 npm run bench                # 20000 docs, batches of 100, 7 runs
 npm run bench -- 50000 1000 5
-FULLFSYNC=1 SYNCHRONOUS=NORMAL npm run bench
+FULLFSYNC=1 SYNCHRONOUS=FULL npm run bench
 node --cpu-prof bench/index.js
 ```
 

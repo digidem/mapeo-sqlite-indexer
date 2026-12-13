@@ -39,10 +39,11 @@ For each document in a batch (`#batch` in `index.js`):
    a fork that is linked to is no longer a head.
 3. Then one of:
    - **No row yet**: write the document, unless it is already linked.
-   - **Already indexed** (it is the row's head or one of its forks), or
-     **already linked**: write nothing but the updated `forks`.
+   - **It is the row's head, or it is already linked**: write nothing but the
+     updated `forks`.
    - **The row's head is now linked**: the document replaces it and inherits its
      remaining forks.
+   - **It is already one of the row's forks**: nothing to do.
    - **Both are heads**: the document is forked. `getWinner` picks which is
      stored as the head, and the other is added to `forks`.
 
@@ -57,31 +58,37 @@ ordering of a few graphs:
 - A row's `versionId` and `forks` are, together, the heads of that document
   among the versions indexed so far (but see the limitations below).
 - `forks` never contains the row's own `versionId`, nor a version twice.
-- Indexing a version again changes nothing.
+- Indexing a version again changes nothing, even if the document passed in has
+  different content: an indexed version is not rewritten.
 
 ## Known limitations
 
-### Head selection can depend on index order when timestamps go backwards
+### Head selection can depend on index order when timestamps don't move forwards
 
 The indexer keeps only the version ids of forks, not the documents. So it can't
 compare a new head with the existing forks, and it can't promote a fork to be
-the head. This shows up in two cases, both of which need an edit whose
-`updatedAt` is _earlier_ than a version it descends from or competes with
-(clock skew between devices), combined with versions arriving out of order:
+the head. This shows up when `getWinner` prefers a version over one of its own
+descendants, and versions arrive out of order. With the default `getWinner`
+that needs an edit whose `updatedAt` is earlier than a version it descends from
+(clock skew between devices), or equal to it with a lower `versionId`.
+`versionId`s are compared as strings, so `abc/10` sorts below `abc/9`. There are
+two cases:
 
 - The row's head becomes linked by a version that is itself already linked. No
-  incoming document is available to replace it, so the stale head stays in the
-  table (with the true head listed in `forks`) until another version of that
-  document is indexed.
+  incoming document is available to replace it, so the row's `versionId` is not
+  a head at all, and the true head is listed in `forks`. It stays that way until
+  a head of that document is indexed: a new one, or the true head delivered
+  again.
 - A new version replaces a linked head while other forks exist. It becomes the
   head without being compared with those forks, so a device that indexed in a
-  different order may have chosen one of the forks.
+  different order may have chosen one of the forks. The set of heads
+  (`versionId` plus `forks`) is still correct; only which one is shown as the
+  head differs.
 
-The set of heads (`versionId` plus `forks`) is still correct in the second case;
-only which one is shown as the head differs. A todo test in
-`test/heads.test.js` reproduces the first case. Fixing this needs the fork
-documents (or at least their `updatedAt`) to be stored, which is a schema change
-for consumers.
+When timestamps strictly increase along a document's history, neither case can
+happen. A todo test in `test/heads.test.js` reproduces the first case. Fixing
+this needs the fork documents (or at least their `updatedAt`) to be stored,
+which is a schema change for consumers.
 
 ### `getWinner` sees only part of the existing head
 

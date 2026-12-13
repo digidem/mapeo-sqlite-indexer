@@ -29,7 +29,7 @@ npm install @comapeo/sqlite-indexer better-sqlite3
 ```
 
 [`better-sqlite3`](https://github.com/WiseLibs/better-sqlite3) is a peer
-dependency. Requires Node 22 or later.
+dependency. Requires Node 24 or later.
 
 ## Usage
 
@@ -142,7 +142,9 @@ Index an array of documents in one transaction. Each document needs:
   UTC.
 
 Documents can arrive in any order, across any number of batches, and it does no
-harm to index the same document twice.
+harm to index the same document twice. A version that is already indexed is not
+written again, so to re-index after changing what is written for a version (a
+new column, say), call `deleteAll()` first.
 
 Every other property with a matching column is written to it: booleans as `1` or
 `0`, arrays and objects as JSON. A property that is `null` or missing gets the
@@ -172,13 +174,15 @@ like CoMapeo observations and compares the working tree with the last version
 published as `@mapeo/sqlite-indexer`. Documents indexed per second, in batches
 of 100, on Node 24 and an Apple M2 Pro:
 
-| Scenario                         | v1.0.2  | Now     | Change |
-| -------------------------------- | ------- | ------- | ------ |
-| New docs, no edits               | 43,400  | 45,300  | +4%    |
-| 4 edits per doc, oldest first    | 43,700  | 63,600  | +45%   |
-| 4 edits per doc, newest first    | 110,700 | 117,000 | +6%    |
-| 3 forks per doc                  | 47,000  | 67,900  | +45%   |
-| Re-index of docs already indexed | 51,500  | 101,100 | +96%   |
+| Scenario                              | v1.0.2  | Now     | Change |
+| ------------------------------------- | ------- | ------- | ------ |
+| New docs, no edits                    | 40,400  | 43,500  | +8%    |
+| 4 edits per doc, oldest first         | 44,200  | 64,700  | +46%   |
+| 4 edits per doc, newest first         | 112,000 | 122,600 | +10%   |
+| 3 forks per doc                       | 48,500  | 70,100  | +45%   |
+| Index, then index the same docs again | 51,300  | 102,200 | +99%   |
+
+Differences under 10% are within the noise between runs.
 
 ## License
 
