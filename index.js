@@ -55,9 +55,24 @@ export class DbApi {
    */
   constructor(db, { docTableName, backlinkTableName }) {
     assertValidSchema(db, { docTableName, backlinkTableName })
-    const tableInfo = (this.#tableInfo = /** @type {ColumnInfo[]} */ (
+    const tableInfo = /** @type {ColumnInfo[]} */ (
       db.prepare(`PRAGMA table_info(${docTableName})`).all()
-    ))
+    )
+    // `dflt_value` is the SQL source of the default, so evaluate it for its value
+    const defaults = /** @type {any[]} */ (
+      db
+        .prepare(
+          `SELECT ${tableInfo.map((c) => c.dflt_value ?? 'NULL').join(',')}`,
+        )
+        .raw()
+        // So that an integer default is not bound as a float
+        .safeIntegers()
+        .get()
+    )
+    this.#tableInfo = tableInfo.map((column, i) => ({
+      ...column,
+      dflt_value: defaults[i],
+    }))
     const docColumns = tableInfo.map(({ name }) => name)
     this.#getDocSql = db.prepare(
       `SELECT docId, versionId, links, forks, updatedAt
@@ -171,7 +186,7 @@ export default class SqliteIndexer {
       new DbApi(db, { docTableName, backlinkTableName })
     )
     this.#getWinner = getWinner
-    /** @type {(docs: IndexableDocument[]) => void} */
+    /** @type {(docs: TDoc[]) => void} */
     this.batch = db.transaction((docs) => this.#batch(docs))
   }
 
@@ -179,8 +194,6 @@ export default class SqliteIndexer {
   #batch(docs) {
     for (const doc of docs) {
       const existing = this.#dbApi.getDoc(doc.docId)
-      // console.log('existing', existing)
-      // console.log('doc', doc)
       let forksDirty = false
 
       for (const link of doc.links) {
@@ -191,10 +204,13 @@ export default class SqliteIndexer {
         }
       }
 
-      // If the doc is linked to by another doc, then it's not a head, so we can ignore it
-      if (this.isLinked(doc.versionId)) {
+      const isHead = existing?.versionId === doc.versionId
+      const isFork = !!existing && existing.forks.includes(doc.versionId)
+
+      // If the doc is linked to by another doc, then it's not a head, so we can
+      // ignore it. A fork is never linked: a link to it removes it from forks.
+      if (isHead || (!isFork && this.isLinked(doc.versionId))) {
         if (existing && forksDirty) {
-          // console.log('updating forks', doc.id, existing.forks)
           this.#dbApi.updateForks(doc.docId, existing.forks)
         }
         continue
@@ -203,16 +219,13 @@ export default class SqliteIndexer {
       if (!existing) {
         this.#dbApi.writeDoc({ ...doc, forks: [] })
       } else if (this.isLinked(existing.versionId)) {
-        // console.log('existing linked', existing.version)
-        // The existing doc for this ID is now linked, so we can replace it
-        this.#dbApi.writeDoc({ ...doc, forks: [] })
-      } else {
-        // console.log('is forked', doc, existing)
+        // The existing doc for this ID is now linked, so this doc replaces it
+        // and inherits its remaining forks
+        const forks = existing.forks.filter((fork) => fork !== doc.versionId)
+        this.#dbApi.writeDoc({ ...doc, forks })
+      } else if (!isFork) {
         // Document is forked, so we need to select a "winner"
         const winner = this.#getWinner(existing, doc)
-        // console.log('winner', winner)
-        // TODO: Can the forks Set get out of date over time? E.g. could some of
-        // the forks end up being linked by a doc that is indexed later on?
         if (winner === existing) {
           existing.forks.push(doc.versionId)
           this.#dbApi.updateForks(existing.docId, existing.forks)
