@@ -119,12 +119,13 @@ Each document type needs its own pair of tables and its own indexer.
 - `db`: a `better-sqlite3` `Database`.
 - `options.docTableName`: name of the table for the indexed documents.
 - `options.backlinkTableName`: name of the backlinks table.
-- `options.getWinner` (optional): `(docA, docB) => docA | docB`, which chooses
-  the head when a document is forked. It must return one of its two arguments,
-  and return the same one whatever order they are passed in. Defaults to
-  [`defaultGetWinner`](#defaultgetwinnerdoca-docb). One of the arguments is the
-  head already in the table, which only has the properties `docId`, `versionId`,
-  `links`, `forks` and `updatedAt`.
+- `options.getWinner` (optional): `(existing, incoming) => existing | incoming`,
+  which chooses the head when a document is forked. It must return one of its
+  two arguments. `existing` is always the head already in the table, and it
+  only has the properties `docId`, `versionId`, `links`, `forks` and
+  `updatedAt`, whatever other columns the table has. `incoming` is the document
+  passed to `batch()`. Defaults to
+  [`defaultGetWinner`](#defaultgetwinnerdoca-docb).
 
 Throws if either table is missing or does not have the columns described above.
 

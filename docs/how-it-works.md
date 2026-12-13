@@ -88,6 +88,8 @@ for consumers.
 The head already in the table is read back with only `docId`, `versionId`,
 `links`, `forks` and `updatedAt`. A custom `getWinner` that looks at any other
 property will find it on the incoming document but not on the existing one.
+The existing head is always the first argument, so a `getWinner` can tell the
+two apart, and can look up anything else it needs by `versionId`.
 
 ### Column defaults are read once
 
