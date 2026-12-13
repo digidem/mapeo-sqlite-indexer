@@ -7,7 +7,7 @@ import { SqliteIndexer } from '../index.js'
 /**
  * @param {object} [options]
  * @param {string} [options.extraColumns]
- * @param {typeof import('../index.js').defaultGetWinner} [options.getWinner]
+ * @param {import('../index.js').GetWinner<Doc>} [options.getWinner]
  */
 export function create({ extraColumns, getWinner } = {}) {
   const db = new Database(':memory:')

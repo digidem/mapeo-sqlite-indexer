@@ -12,6 +12,15 @@ import assert from 'node:assert'
  * @template {IndexableDocument} [TDoc=IndexableDocument]
  * @typedef {TDoc & { forks: string[] }} IndexedDocument
  */
+/**
+ * Chooses which of two forks of a document is stored as its head, and must
+ * return one of its arguments. `existing` is the head already in the table,
+ * read back with only the properties of `IndexedDocument`. `incoming` is the
+ * document being indexed.
+ *
+ * @template {IndexableDocument} [TDoc=IndexableDocument]
+ * @typedef {(existing: IndexedDocument, incoming: TDoc) => IndexedDocument | TDoc} GetWinner
+ */
 /** @typedef {{ type: string, pk: number, cid: number, notnull: 1 | 0, dflt_value: string | null, name: string }} ColumnInfo */
 /** @typedef {Record<string, Partial<Omit<ColumnInfo, 'name'>>>} ColumnSchema */
 
@@ -47,7 +56,7 @@ export class SqliteIndexer {
    * @param {object} options
    * @param {string} options.docTableName - Name of the Sqlite table that stores the indexed documents
    * @param {string} options.backlinkTableName - Name of the Sqlite table that stores the backlinks
-   * @param {typeof defaultGetWinner} [options.getWinner] - Function that will be used to determine the "winning" fork of a document
+   * @param {GetWinner<TDoc>} [options.getWinner] - Chooses the head of a forked document. Defaults to `defaultGetWinner`
    */
   constructor(
     db,
