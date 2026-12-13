@@ -1,6 +1,7 @@
 // @ts-check
-import test from 'node:test'
 import assert from 'node:assert/strict'
+import test from 'node:test'
+
 import { create, permute } from './utils.js'
 
 const docs = [
@@ -101,7 +102,7 @@ test('Expected head for all permutations of order', async (t) => {
       assert.deepEqual(
         { ...head, forks: head?.forks.sort() },
         expected,
-        JSON.stringify(permutation.map((doc) => doc.versionId))
+        JSON.stringify(permutation.map((doc) => doc.versionId)),
       )
       clear()
     }
