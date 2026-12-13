@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3'
 
-import SqliteIndexer from '../index.js'
+import { SqliteIndexer } from '../index.js'
 
 /** @typedef {import('../index.js').IndexableDocument & Record<string, unknown>} Doc */
 

@@ -9,7 +9,7 @@ import { join } from 'node:path'
 
 import Database from 'better-sqlite3'
 
-import Current from '../index.js'
+import { SqliteIndexer as Current } from '../index.js'
 
 const [docCount = 20000, batchSize = 100, runs = 7] = process.argv
   .slice(2)

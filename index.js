@@ -1,5 +1,5 @@
 // @ts-check
-import assert from 'assert'
+import assert from 'node:assert'
 
 /**
  * @typedef {object} IndexableDocument
@@ -8,18 +8,12 @@ import assert from 'assert'
  * @property {string[]} links
  * @property {string} updatedAt
  */
-
-/** @typedef {{ type: string, pk: 1 | 0, cid: number, notnull: 1 | 0, dflt_value: any, name: string }} ColumnInfo */
-/** @typedef {Record<string, Partial<Omit<ColumnInfo, 'name'>>>} ColumnSchema */
 /**
  * @template {IndexableDocument} [TDoc=IndexableDocument]
  * @typedef {TDoc & { forks: string[] }} IndexedDocument
  */
-/** @typedef {{ version: string }} Backlink */
-/**
- * @template {IndexableDocument} TDoc
- * @typedef {(doc: IndexedDocument<TDoc>) => void} IndexCallback
- */
+/** @typedef {{ type: string, pk: number, cid: number, notnull: 1 | 0, dflt_value: string | null, name: string }} ColumnInfo */
+/** @typedef {Record<string, Partial<Omit<ColumnInfo, 'name'>>>} ColumnSchema */
 
 /** @type {ColumnSchema} */
 const docSchema = {
@@ -36,130 +30,17 @@ const backlinkSchema = {
 }
 
 /**
- * @template {IndexableDocument} TDoc
- */
-export class DbApi {
-  #getDocSql
-  #writeDocSql
-  #getBacklinkSql
-  #writeBacklinkSql
-  #updateForksSql
-  #deleteAll
-  #tableInfo
-
-  /**
-   * @param {import('better-sqlite3').Database} db
-   * @param {object} options
-   * @param {string} options.docTableName - Name of the Sqlite table that stores the indexed documents
-   * @param {string} options.backlinkTableName - Name of the Sqlite table that stores the backlinks
-   */
-  constructor(db, { docTableName, backlinkTableName }) {
-    assertValidSchema(db, { docTableName, backlinkTableName })
-    const tableInfo = (this.#tableInfo = /** @type {ColumnInfo[]} */ (
-      db.prepare(`PRAGMA table_info(${docTableName})`).all()
-    ))
-    const docColumns = tableInfo.map(({ name }) => name)
-    // `dflt_value` is the SQL source of the default, so SQLite evaluates it for
-    // each row, as it would for a column left out of the INSERT
-    const values = tableInfo.map(({ name, dflt_value }) =>
-      dflt_value === null ? `@${name}` : `COALESCE(@${name}, ${dflt_value})`,
-    )
-    this.#getDocSql = db.prepare(
-      `SELECT docId, versionId, links, forks, updatedAt
-      FROM ${docTableName}
-      WHERE docId = ?`,
-    )
-    this.#writeDocSql = db.prepare(
-      `REPLACE INTO ${docTableName} (${docColumns.join(',')})
-      VALUES (${values.join(',')})`,
-    )
-    this.#updateForksSql = db.prepare(
-      `UPDATE ${docTableName} SET forks = @forks WHERE docId = @docId`,
-    )
-    this.#getBacklinkSql = db.prepare(
-      `SELECT versionId
-      FROM ${backlinkTableName}
-      WHERE versionId = ?`,
-    )
-    this.#writeBacklinkSql = db.prepare(
-      `INSERT OR IGNORE INTO ${backlinkTableName} (versionId)
-      VALUES (?)`,
-    )
-
-    const deleteDocsSql = db.prepare(`DELETE FROM ${docTableName}`)
-    const deleteBacklinksSql = db.prepare(`DELETE FROM ${backlinkTableName}`)
-    this.#deleteAll = db.transaction(() => {
-      deleteDocsSql.run()
-      deleteBacklinksSql.run()
-    })
-  }
-  /**
-   * @param {string} docId
-   * @returns {IndexedDocument | undefined}
-   */
-  getDoc(docId) {
-    const doc = /** @type {any} */ (this.#getDocSql.get(docId))
-    if (!doc) return
-    doc.links = JSON.parse(doc.links)
-    doc.forks = JSON.parse(doc.forks)
-    return doc
-  }
-  /**
-   * @param {IndexedDocument<TDoc>} doc
-   */
-  writeDoc(doc) {
-    /** @type {Record<string, string | number | null>} */
-    const flattenedDoc = {}
-    for (const { name } of this.#tableInfo) {
-      const value = /** @type {Record<string, any>} */ (doc)[name]
-      if (value === null || typeof value === 'undefined') {
-        flattenedDoc[name] = null
-      } else if (typeof value === 'boolean') {
-        flattenedDoc[name] = value ? 1 : 0
-      } else if (typeof value === 'object') {
-        flattenedDoc[name] = JSON.stringify(value)
-      } else {
-        flattenedDoc[name] = value
-      }
-    }
-    this.#writeDocSql.run(flattenedDoc)
-  }
-  /**
-   * @param {string} docId
-   * @param {IndexedDocument<IndexableDocument>["forks"]} forks
-   */
-  updateForks(docId, forks) {
-    this.#updateForksSql.run({
-      docId: docId,
-      forks: JSON.stringify(forks),
-    })
-  }
-  /**
-   * @param {string} versionId
-   */
-  getBacklink(versionId) {
-    return this.#getBacklinkSql.get(versionId)
-  }
-  /**
-   * @param {string} versionId
-   */
-  writeBacklink(versionId) {
-    this.#writeBacklinkSql.run(versionId)
-  }
-  /**
-   * @returns {void}
-   */
-  deleteAll() {
-    this.#deleteAll()
-  }
-}
-
-/**
  * @template {IndexableDocument} [TDoc=IndexableDocument]
  */
-export default class SqliteIndexer {
+export class SqliteIndexer {
   #getWinner
-  #dbApi
+  #columnNames
+  #getDocSql
+  #writeDocSql
+  #updateForksSql
+  #isLinkedSql
+  #writeBacklinkSql
+  #deleteAll
 
   /**
    * @param {import('better-sqlite3').Database} db
@@ -172,111 +53,206 @@ export default class SqliteIndexer {
     db,
     { docTableName, backlinkTableName, getWinner = defaultGetWinner },
   ) {
-    this.#dbApi = /** @type {DbApi<TDoc>} */ (
-      new DbApi(db, { docTableName, backlinkTableName })
+    const docTable = quote(docTableName)
+    const backlinkTable = quote(backlinkTableName)
+    const docColumns = getColumns(db, docTableName)
+    assertMatchingSchema(docTableName, docColumns, docSchema)
+    const backlinkColumns = getColumns(db, backlinkTableName)
+    assert(
+      backlinkColumns.length === 1,
+      `Backlinks table should have 1 column, but instead had ${backlinkColumns.length}`,
     )
+    assertMatchingSchema(backlinkTableName, backlinkColumns, backlinkSchema)
+
     this.#getWinner = getWinner
-    /** @type {(docs: TDoc[]) => void} */
+    this.#columnNames = docColumns.map(({ name }) => name)
+    const columns = this.#columnNames.map(quote)
+    // `dflt_value` is the SQL source of the default, so SQLite evaluates it for
+    // each row, as it would for a column left out of the INSERT
+    const values = docColumns.map(({ dflt_value }) =>
+      dflt_value === null ? '?' : `COALESCE(?, ${dflt_value})`,
+    )
+
+    this.#getDocSql = db.prepare(
+      `SELECT versionId, links, forks, updatedAt
+      FROM ${docTable}
+      WHERE docId = ?`,
+    )
+    this.#writeDocSql = db.prepare(
+      `REPLACE INTO ${docTable} (${columns.join(',')})
+      VALUES (${values.join(',')})`,
+    )
+    this.#updateForksSql = db.prepare(
+      `UPDATE ${docTable} SET forks = ? WHERE docId = ?`,
+    )
+    this.#isLinkedSql = db
+      .prepare(`SELECT 1 FROM ${backlinkTable} WHERE versionId = ?`)
+      .pluck()
+    this.#writeBacklinkSql = db.prepare(
+      `INSERT OR IGNORE INTO ${backlinkTable} (versionId) VALUES (?)`,
+    )
+
+    const deleteDocsSql = db.prepare(`DELETE FROM ${docTable}`)
+    const deleteBacklinksSql = db.prepare(`DELETE FROM ${backlinkTable}`)
+    /** @type {() => void} */
+    this.#deleteAll = db.transaction(() => {
+      deleteDocsSql.run()
+      deleteBacklinksSql.run()
+    })
+
+    /**
+     * Index a batch of documents in a single transaction. Documents can be in
+     * any order, and can already have been indexed.
+     *
+     * @type {(docs: TDoc[]) => void}
+     */
     this.batch = db.transaction((docs) => this.#batch(docs))
   }
 
   /** @param {TDoc[]} docs */
   #batch(docs) {
     for (const doc of docs) {
-      const existing = this.#dbApi.getDoc(doc.docId)
-      let forksDirty = false
+      const existing = this.#getDoc(doc.docId)
+      let forksChanged = false
 
       for (const link of doc.links) {
-        this.#dbApi.writeBacklink(link)
-        if (existing && existing.forks.includes(link)) {
-          forksDirty = true
-          existing.forks = existing.forks.filter((fork) => fork !== link)
-        }
-      }
-
-      const isHead = existing?.versionId === doc.versionId
-      const isFork = !!existing && existing.forks.includes(doc.versionId)
-
-      // If the doc is linked to by another doc, then it's not a head, so we can
-      // ignore it. A fork is never linked: a link to it removes it from forks.
-      if (isHead || (!isFork && this.isLinked(doc.versionId))) {
-        if (existing && forksDirty) {
-          this.#dbApi.updateForks(doc.docId, existing.forks)
-        }
-        continue
+        this.#writeBacklinkSql.run(link)
+        if (!existing) continue
+        const forkIndex = existing.forks.indexOf(link)
+        if (forkIndex === -1) continue
+        existing.forks.splice(forkIndex, 1)
+        forksChanged = true
       }
 
       if (!existing) {
-        this.#dbApi.writeDoc({ ...doc, forks: [] })
+        // A doc that is already linked is not a head, so it is not indexed
+        if (!this.isLinked(doc.versionId)) this.#writeDoc(doc, [])
+        continue
+      }
+
+      const isHead = existing.versionId === doc.versionId
+      const forkIndex = existing.forks.indexOf(doc.versionId)
+      const isFork = forkIndex !== -1
+
+      // A fork is never linked: a link to it removes it from forks
+      if (isHead || (!isFork && this.isLinked(doc.versionId))) {
+        if (forksChanged) this.#updateForks(doc.docId, existing.forks)
       } else if (this.isLinked(existing.versionId)) {
-        // The existing doc for this ID is now linked, so this doc replaces it
-        // and inherits its remaining forks
-        const forks = existing.forks.filter((fork) => fork !== doc.versionId)
-        this.#dbApi.writeDoc({ ...doc, forks })
+        // The indexed doc is no longer a head, so this doc replaces it
+        if (isFork) existing.forks.splice(forkIndex, 1)
+        this.#writeDoc(doc, existing.forks)
       } else if (!isFork) {
-        // Document is forked, so we need to select a "winner"
-        const winner = this.#getWinner(existing, doc)
-        if (winner === existing) {
+        if (this.#getWinner(existing, doc) === existing) {
           existing.forks.push(doc.versionId)
-          this.#dbApi.updateForks(existing.docId, existing.forks)
+          this.#updateForks(doc.docId, existing.forks)
         } else {
           existing.forks.push(existing.versionId)
-          this.#dbApi.writeDoc({ ...doc, forks: existing.forks })
+          this.#writeDoc(doc, existing.forks)
         }
       }
     }
   }
 
-  /** @param {string} versionId */
-  isLinked(versionId) {
-    return !!this.#dbApi.getBacklink(versionId)
+  /**
+   * @param {string} docId
+   * @returns {IndexedDocument | undefined}
+   */
+  #getDoc(docId) {
+    const row = /** @type {any} */ (this.#getDocSql.get(docId))
+    if (!row) return
+    row.docId = docId
+    row.links = parseStringArray(row.links)
+    row.forks = parseStringArray(row.forks)
+    return row
   }
 
+  /**
+   * @param {TDoc} doc
+   * @param {string[]} forks
+   */
+  #writeDoc(doc, forks) {
+    const columnNames = this.#columnNames
+    const params = new Array(columnNames.length)
+    for (let i = 0; i < columnNames.length; i++) {
+      const name = columnNames[i]
+      const value =
+        name === 'forks'
+          ? forks
+          : /** @type {Record<string, any>} */ (doc)[name]
+      if (value === null || value === undefined) {
+        params[i] = null
+      } else if (typeof value === 'boolean') {
+        params[i] = value ? 1 : 0
+      } else if (typeof value === 'object') {
+        params[i] = JSON.stringify(value)
+      } else {
+        params[i] = value
+      }
+    }
+    this.#writeDocSql.run(params)
+  }
+
+  /**
+   * @param {string} docId
+   * @param {string[]} forks
+   */
+  #updateForks(docId, forks) {
+    this.#updateForksSql.run(JSON.stringify(forks), docId)
+  }
+
+  /**
+   * Whether a document that has been indexed links to this version, which
+   * means this version is not a head.
+   *
+   * @param {string} versionId
+   * @returns {boolean}
+   */
+  isLinked(versionId) {
+    return this.#isLinkedSql.get(versionId) === 1
+  }
+
+  /** Delete all indexed documents and backlinks */
   deleteAll() {
-    this.#dbApi.deleteAll()
+    this.#deleteAll()
   }
 }
 
 /**
+ * Choose the document with the latest `updatedAt`, falling back to comparing
+ * `versionId` so that the choice does not depend on argument order.
+ *
  * @template {IndexableDocument} T
  * @template {IndexableDocument} U
  * @param {T} docA
  * @param {U} docB
- * @returns T | U
+ * @returns {T | U}
  */
 export function defaultGetWinner(docA, docB) {
   if (docA.updatedAt > docB.updatedAt) return docA
   if (docB.updatedAt > docA.updatedAt) return docB
-  // They are equal or no timestamp property, so sort by version to ensure winner is deterministic
   return docA.versionId > docB.versionId ? docA : docB
 }
 
+/** @param {string} json */
+function parseStringArray(json) {
+  return json === '[]' ? [] : JSON.parse(json)
+}
+
+/** @param {string} identifier */
+function quote(identifier) {
+  return `"${identifier.replaceAll('"', '""')}"`
+}
+
 /**
- * Assert that the given sqlite database has tables with the correct schema for
- * indexing Mapeo data
- *
- * @param {ConstructorParameters<typeof SqliteIndexer>[0]} db
- * @param {Omit<ConstructorParameters<typeof SqliteIndexer>[1], "getWinner">} options
+ * @param {import('better-sqlite3').Database} db
+ * @param {string} tableName
  */
-function assertValidSchema(db, { docTableName, backlinkTableName }) {
-  const docsTable = db.prepare(`PRAGMA table_list(${docTableName})`).get()
-  assert(docsTable, `Table ${docTableName} does not exist`)
-  const docsColumns = /** @type {ColumnInfo[]} */ (
-    db.prepare(`PRAGMA table_info(${docTableName})`).all()
+function getColumns(db, tableName) {
+  const columns = /** @type {ColumnInfo[]} */ (
+    db.prepare(`PRAGMA table_info(${quote(tableName)})`).all()
   )
-  assertMatchingSchema(docTableName, docsColumns, docSchema)
-  const backlinksTable = /** @type {{ ncol: number } | undefined }} */ (
-    db.prepare(`PRAGMA table_list(${backlinkTableName})`).get()
-  )
-  assert(backlinksTable, `Table ${backlinkTableName} does not exist`)
-  assert(
-    backlinksTable.ncol === 1,
-    `Backlinks table should have 1 column, but instead had ${backlinksTable.ncol}`,
-  )
-  const backlinksColumns = /** @type {ColumnInfo[]} */ (
-    db.prepare(`PRAGMA table_info(${backlinkTableName})`).all()
-  )
-  assertMatchingSchema(backlinkTableName, backlinksColumns, backlinkSchema)
+  assert(columns.length > 0, `Table ${tableName} does not exist`)
+  return columns
 }
 
 /**
@@ -289,11 +265,10 @@ function assertMatchingSchema(tableName, columns, schema) {
     const column = columns.find((c) => c.name === name)
     assert(column, `Table '${tableName}' must have a column '${name}'`)
     for (const [prop, value] of Object.entries(info)) {
+      const actual = column[/** @type {keyof typeof info} */ (prop)]
       assert(
-        // @ts-expect-error prop is not narrowed to a key of column
-        column[prop] === value,
-        // @ts-expect-error prop is not narrowed to a key of column
-        `Column '${name}' in table '${tableName}' should have ${prop}=${value}, but instead ${prop}=${column[prop]}`,
+        actual === value,
+        `Column '${name}' in table '${tableName}' should have ${prop}=${value}, but instead ${prop}=${actual}`,
       )
     }
   }

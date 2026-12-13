@@ -3,7 +3,7 @@ import test from 'node:test'
 
 import Database from 'better-sqlite3'
 
-import SqliteIndexer from '../index.js'
+import { SqliteIndexer } from '../index.js'
 
 const validDocs = `CREATE TABLE docs (
   docId TEXT PRIMARY KEY NOT NULL, versionId TEXT NOT NULL,
