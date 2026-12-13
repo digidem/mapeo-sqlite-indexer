@@ -39,6 +39,19 @@ const invalid = [
     error: /Column 'docId' in table 'docs' should have pk=1/,
   },
   {
+    name: 'docs table with a composite primary key',
+    sql: [
+      validDocs
+        .replace('PRIMARY KEY ', '')
+        .replace(
+          'updatedAt TEXT NOT NULL',
+          '$&, extra TEXT, PRIMARY KEY (docId, extra)',
+        ),
+      validBacklinks,
+    ],
+    error: /Table 'docs' must have docId as its only primary key column/,
+  },
+  {
     name: 'nullable docs column',
     sql: [
       validDocs.replace('forks TEXT NOT NULL', 'forks TEXT'),

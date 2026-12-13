@@ -82,6 +82,15 @@ test('a new head replaces every column of the previous head', () => {
   ])
 })
 
+test('a new head updates the row where it is', () => {
+  const { db, indexer } = create()
+  const rowid = db.prepare('SELECT rowid FROM docs').pluck()
+  indexer.batch([{ ...base, docId: 'A' }])
+  const before = rowid.get()
+  indexer.batch([{ ...base, docId: 'A', versionId: '2', links: ['1'] }])
+  assert.equal(rowid.get(), before)
+})
+
 test('a batch that throws is rolled back', () => {
   const { db, indexer } = create({ extraColumns: 'name TEXT NOT NULL' })
   indexer.batch([{ ...base, docId: 'A', name: 'kept' }])
