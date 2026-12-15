@@ -55,25 +55,15 @@ export class DbApi {
    */
   constructor(db, { docTableName, backlinkTableName }) {
     assertValidSchema(db, { docTableName, backlinkTableName })
-    const tableInfo = /** @type {ColumnInfo[]} */ (
+    const tableInfo = (this.#tableInfo = /** @type {ColumnInfo[]} */ (
       db.prepare(`PRAGMA table_info(${docTableName})`).all()
-    )
-    // `dflt_value` is the SQL source of the default, so evaluate it for its value
-    const defaults = /** @type {any[]} */ (
-      db
-        .prepare(
-          `SELECT ${tableInfo.map((c) => c.dflt_value ?? 'NULL').join(',')}`,
-        )
-        .raw()
-        // So that an integer default is not bound as a float
-        .safeIntegers()
-        .get()
-    )
-    this.#tableInfo = tableInfo.map((column, i) => ({
-      ...column,
-      dflt_value: defaults[i],
-    }))
+    ))
     const docColumns = tableInfo.map(({ name }) => name)
+    // `dflt_value` is the SQL source of the default, so SQLite evaluates it for
+    // each row, as it would for a column left out of the INSERT
+    const values = tableInfo.map(({ name, dflt_value }) =>
+      dflt_value === null ? `@${name}` : `COALESCE(@${name}, ${dflt_value})`,
+    )
     this.#getDocSql = db.prepare(
       `SELECT docId, versionId, links, forks, updatedAt
       FROM ${docTableName}
@@ -81,7 +71,7 @@ export class DbApi {
     )
     this.#writeDocSql = db.prepare(
       `REPLACE INTO ${docTableName} (${docColumns.join(',')})
-      VALUES (${docColumns.map((name) => `@${name}`).join(',')})`,
+      VALUES (${values.join(',')})`,
     )
     this.#updateForksSql = db.prepare(
       `UPDATE ${docTableName} SET forks = @forks WHERE docId = @docId`,
@@ -120,10 +110,10 @@ export class DbApi {
   writeDoc(doc) {
     /** @type {Record<string, string | number | null>} */
     const flattenedDoc = {}
-    for (const { name, dflt_value } of this.#tableInfo) {
+    for (const { name } of this.#tableInfo) {
       const value = /** @type {Record<string, any>} */ (doc)[name]
       if (value === null || typeof value === 'undefined') {
-        flattenedDoc[name] = dflt_value
+        flattenedDoc[name] = null
       } else if (typeof value === 'boolean') {
         flattenedDoc[name] = value ? 1 : 0
       } else if (typeof value === 'object') {

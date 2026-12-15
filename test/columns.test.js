@@ -43,6 +43,22 @@ test('missing and null properties get the column default', () => {
   ])
 })
 
+test('a default that is not a constant is evaluated for each row', () => {
+  const { db, indexer } = create({
+    extraColumns: `n INTEGER NOT NULL DEFAULT (random()),
+      big INTEGER NOT NULL DEFAULT 9007199254740993`,
+  })
+  indexer.batch([
+    { ...base, docId: 'A' },
+    { ...base, docId: 'B' },
+  ])
+  const rows = /** @type {{ n: bigint, big: bigint }[]} */ (
+    db.prepare('SELECT n, big FROM docs').safeIntegers().all()
+  )
+  assert.notEqual(rows[0].n, rows[1].n)
+  assert.equal(rows[0].big, 9007199254740993n, 'integers keep full precision')
+})
+
 test('properties without a column are ignored', () => {
   const { db, indexer } = create()
   indexer.batch([{ ...base, docId: 'A', other: 'ignored' }])
