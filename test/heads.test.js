@@ -1,0 +1,228 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+import { create, permute, readDocs, version } from './helpers.js'
+
+/**
+ * Each graph is indexed in every possible order, and after indexing the first
+ * n docs (in any order) the head and forks must match `expected[n]`.
+ */
+const graphs = [
+  {
+    name: 'forks that merge and fork again',
+    docs: [
+      version('1'),
+      version('2', ['1']),
+      version('3', ['1']),
+      version('4', ['2', '3']),
+      version('5', ['4']),
+      version('6', ['4']),
+      version('7', ['4']),
+      version('8', ['5', '6']),
+    ],
+    expected: [
+      { versionId: '1', forks: [] },
+      { versionId: '2', forks: [] },
+      { versionId: '3', forks: ['2'] },
+      { versionId: '4', forks: [] },
+      { versionId: '5', forks: [] },
+      { versionId: '6', forks: ['5'] },
+      { versionId: '7', forks: ['5', '6'] },
+      { versionId: '8', forks: ['7'] },
+    ],
+  },
+  {
+    name: 'an edit of one fork keeps the other forks',
+    docs: [
+      version('1'),
+      version('2', ['1']),
+      version('3', ['1']),
+      version('4', ['1']),
+      version('5', ['4']),
+      version('6', ['2']),
+    ],
+    expected: [
+      { versionId: '1', forks: [] },
+      { versionId: '2', forks: [] },
+      { versionId: '3', forks: ['2'] },
+      { versionId: '4', forks: ['2', '3'] },
+      { versionId: '5', forks: ['2', '3'] },
+      { versionId: '6', forks: ['3', '5'] },
+    ],
+  },
+  {
+    name: 'the latest updatedAt wins, whatever the versionId',
+    docs: [
+      version('1', [], '2026-01-03'),
+      version('2', ['1'], '2026-01-05'),
+      version('3', ['1'], '2026-01-04'),
+      version('4', ['1'], '2026-01-06'),
+      version('5', ['2', '3'], '2026-01-06'),
+    ],
+    expected: [
+      { versionId: '1', forks: [] },
+      { versionId: '2', forks: [] },
+      { versionId: '2', forks: ['3'] },
+      { versionId: '4', forks: ['2', '3'] },
+      // Equal updatedAt, so the greater versionId wins
+      { versionId: '5', forks: ['4'] },
+    ],
+  },
+]
+
+for (const { name, docs, expected } of graphs) {
+  test(`head and forks do not depend on index order: ${name}`, () => {
+    const { db, indexer } = create()
+    for (let count = 1; count <= docs.length; count++) {
+      const head = docs.find(
+        (doc) => doc.versionId === expected[count - 1].versionId,
+      )
+      for (const permutation of permute(docs.slice(0, count))) {
+        indexer.batch(permutation)
+        assert.deepEqual(
+          readDocs(db),
+          [{ ...head, forks: expected[count - 1].forks }],
+          `indexed in order ${permutation.map((doc) => doc.versionId)}`,
+        )
+        indexer.deleteAll()
+      }
+    }
+  })
+}
+
+test('indexing docs again, in any order, changes nothing', () => {
+  const docs = graphs[1].docs
+  const { db, indexer } = create()
+  indexer.batch(docs)
+  const expected = readDocs(db)
+  for (const permutation of permute(docs)) {
+    indexer.batch(permutation)
+    assert.deepEqual(
+      readDocs(db),
+      expected,
+      `re-indexed in order ${permutation.map((doc) => doc.versionId)}`,
+    )
+  }
+})
+
+test('docs indexed again after the docs table is emptied', () => {
+  const docs = graphs[1].docs
+  const { db, indexer } = create()
+  indexer.batch(docs)
+  const expected = readDocs(db)
+  for (const permutation of permute(docs)) {
+    // Backlinks are kept, so every version but the heads is already linked
+    db.exec('DELETE FROM docs')
+    indexer.batch(permutation)
+    assert.deepEqual(
+      readDocs(db),
+      expected,
+      `re-indexed in order ${permutation.map((doc) => doc.versionId)}`,
+    )
+  }
+})
+
+test('a head that turned out to be linked is replaced when a fork is indexed again', () => {
+  const { db, indexer } = create()
+  const head = version('3', ['2'], '2026-01-02')
+  indexer.batch([
+    head,
+    // Has a later updatedAt than its descendants, so it is chosen as the head
+    version('1', [], '2026-01-03'),
+    version('2', ['1'], '2026-01-01'),
+  ])
+  assert.deepEqual(
+    readDocs(db).map(({ versionId, forks }) => ({ versionId, forks })),
+    [{ versionId: '1', forks: ['3'] }],
+    'test setup: the stored head is linked',
+  )
+  indexer.batch([head])
+  assert.deepEqual(readDocs(db), [{ ...head, forks: [] }])
+})
+
+test('docs split across batches give the same result as one batch', () => {
+  const docs = graphs[0].docs
+  const single = create()
+  single.indexer.batch(docs)
+
+  const split = create()
+  for (const doc of docs.toReversed()) split.indexer.batch([doc])
+
+  assert.deepEqual(readDocs(split.db), readDocs(single.db))
+})
+
+test('docs with different docIds are indexed independently', () => {
+  const { db, indexer } = create()
+  indexer.batch([
+    { docId: 'A', versionId: 'a1', links: [], updatedAt: '' },
+    { docId: 'B', versionId: 'b1', links: [], updatedAt: '' },
+    { docId: 'B', versionId: 'b2', links: ['b1'], updatedAt: '' },
+    { docId: 'A', versionId: 'a2', links: ['a1'], updatedAt: '' },
+    { docId: 'A', versionId: 'a3', links: ['a1'], updatedAt: '' },
+  ])
+  assert.deepEqual(readDocs(db), [
+    {
+      docId: 'A',
+      versionId: 'a3',
+      links: ['a1'],
+      forks: ['a2'],
+      updatedAt: '',
+    },
+    { docId: 'B', versionId: 'b2', links: ['b1'], forks: [], updatedAt: '' },
+  ])
+})
+
+test('a custom getWinner chooses between forks', () => {
+  const { db, indexer } = create({
+    getWinner: (docA, docB) => (docA.versionId < docB.versionId ? docA : docB),
+  })
+  const docs = [version('1'), version('2', ['1']), version('3', ['1'])]
+  for (const permutation of permute(docs)) {
+    indexer.batch(permutation)
+    assert.deepEqual(readDocs(db), [{ ...docs[1], forks: ['3'] }])
+    indexer.deleteAll()
+  }
+})
+
+// Forks are stored as version ids only, so the indexer can't compare a new
+// head against them, nor promote one when the head turns out to be linked.
+// See "Known limitations" in docs/how-it-works.md.
+test(
+  'head does not depend on index order when an edit has an older updatedAt than its parent',
+  { todo: 'needs the fork docs to be stored, not only their version ids' },
+  () => {
+    const docs = [
+      version('1', [], '2026-01-09'),
+      version('2', ['1'], '2026-01-01'),
+      version('3', ['2'], '2026-01-01'),
+    ]
+    for (const permutation of permute(docs)) {
+      const { db, indexer } = create()
+      indexer.batch(permutation)
+      assert.deepEqual(
+        readDocs(db),
+        [{ ...docs[2], forks: [] }],
+        `indexed in order ${permutation.map((doc) => doc.versionId)}`,
+      )
+    }
+  },
+)
+
+test('isLinked() is true once a doc that links to the version is indexed', () => {
+  const { indexer } = create()
+  indexer.batch([version('2', ['1'])])
+  assert.equal(indexer.isLinked('1'), true)
+  assert.equal(indexer.isLinked('2'), false)
+})
+
+test('deleteAll() removes all docs and backlinks', () => {
+  const { db, indexer } = create()
+  indexer.batch([version('1'), version('2', ['1'])])
+  indexer.deleteAll()
+
+  assert.deepEqual(readDocs(db), [])
+  assert.equal(indexer.isLinked('1'), false)
+  // If backlinks were left behind, version 1 would not be indexed as a head
+  indexer.batch([version('1')])
+  assert.equal(readDocs(db)[0].versionId, '1')
+})
