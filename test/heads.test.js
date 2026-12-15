@@ -172,6 +172,35 @@ test('docs split across batches give the same result as one batch', () => {
   assert.deepEqual(readDocs(split.db), readDocs(single.db))
 })
 
+test('a fork delivered again with new links keeps forks and the fork table in step', () => {
+  const { db, indexer } = create()
+  indexer.batch([
+    version('1', [], '3'),
+    version('2', [], '2'),
+    version('3', [], '1'),
+  ])
+  // Not expected from CoMapeo, where links are part of a version
+  indexer.batch([version('2', ['3'], '2')])
+  assert.deepEqual(readDocs(db)[0].forks, ['2'])
+  assert.deepEqual(readForkIds(db), ['2'])
+})
+
+test('a fork delivered again after its head is linked from another doc is promoted as stored', () => {
+  const { db, indexer } = create({ extraColumns: 'name TEXT' })
+  indexer.batch([
+    { ...version('a2', [], '2026-01-02'), name: 'head' },
+    { ...version('a1', [], '2026-01-01'), name: 'stored' },
+    { docId: 'B', versionId: 'b1', links: ['a2'], updatedAt: '' },
+  ])
+  indexer.batch([{ ...version('a1', [], '2026-01-01'), name: 'changed' }])
+  assert.deepEqual(readDocs(db)[0], {
+    ...version('a1', [], '2026-01-01'),
+    forks: [],
+    name: 'stored',
+  })
+  assert.deepEqual(readForkIds(db), [])
+})
+
 test('docs with different docIds are indexed independently', () => {
   const { db, indexer } = create()
   indexer.batch([

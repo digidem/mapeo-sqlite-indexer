@@ -37,7 +37,7 @@ Conventional Commits.
 
 - The result of indexing must not depend on the order documents arrive in, nor
   on how they are split into batches, as long as `getWinner` is a consistent
-  order (see "Known limitations" in `docs/how-it-works.md`). A change to `#batch` needs a graph in
+  order (see "Invariants" in `docs/how-it-works.md`). A change to `#batch` needs a graph in
   `test/heads.test.js`, which indexes every permutation.
 - Indexing a document twice must change nothing.
 - Tests go through the public API and read the tables with SQL, as a consumer

@@ -113,6 +113,48 @@ test('a batch that throws is rolled back', () => {
   assert.equal(indexer.isLinked('2'), false, 'nor are its backlinks')
 })
 
+test('a fork that breaks a constraint throws, as a head would', () => {
+  const { db, indexer } = create({ extraColumns: 'name TEXT NOT NULL' })
+  indexer.batch([{ ...base, docId: 'A', versionId: '2', name: 'head' }])
+  // Loses to version 2 on versionId, so it would be written to the fork table
+  assert.throws(
+    () => indexer.batch([{ ...base, docId: 'A', name: null }]),
+    /NOT NULL constraint failed: forks\.name/,
+  )
+  assert.equal(db.prepare('SELECT forks FROM docs').pluck().get(), '[]')
+})
+
+test('a promoted fork keeps every column it was stored with', () => {
+  const { db, indexer } = create({ extraColumns: 'name TEXT, n INTEGER' })
+  indexer.batch([
+    {
+      ...base,
+      docId: 'A',
+      versionId: '3',
+      updatedAt: '2026-01-03',
+      name: 'head',
+      n: 3,
+    },
+    {
+      ...base,
+      docId: 'A',
+      versionId: '2',
+      updatedAt: '2026-01-02',
+      name: 'fork',
+      n: 2,
+    },
+  ])
+  // 4 replaces the head but is already linked by 5, which loses to the fork
+  indexer.batch([
+    { ...base, docId: 'A', versionId: '5', links: ['4'], name: 'other', n: 5 },
+    { ...base, docId: 'A', versionId: '4', links: ['3'] },
+  ])
+  assert.deepEqual(db.prepare('SELECT * FROM docs').all(), [
+    // prettier-ignore
+    { ...stored, docId: 'A', versionId: '2', updatedAt: '2026-01-02', forks: '["5"]', name: 'fork', n: 2 },
+  ])
+})
+
 test('table and column names that need quoting in SQL', () => {
   const db = new Database(':memory:')
   db.exec(

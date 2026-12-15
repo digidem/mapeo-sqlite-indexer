@@ -85,7 +85,7 @@ const invalid = [
       validBacklinks,
       validForks.replace('updatedAt TEXT NOT NULL', '$&, note TEXT'),
     ],
-    error: /Table 'forks' must have a column 'name' of type TEXT/,
+    error: /Table 'forks' must have a column 'name'/,
   },
   {
     name: 'forks table with a different number of columns',
@@ -106,6 +106,28 @@ const invalid = [
         .replace('docId TEXT NOT NULL', 'docId TEXT PRIMARY KEY NOT NULL'),
     ],
     error: /Table 'forks' must have versionId as its only primary key column/,
+  },
+  {
+    name: 'forks column that is nullable where the docs column is not',
+    sql: [
+      validDocs.replace('updatedAt TEXT NOT NULL', '$&, name TEXT NOT NULL'),
+      validBacklinks,
+      validForks.replace('updatedAt TEXT NOT NULL', '$&, name TEXT'),
+    ],
+    error:
+      /Column 'name' in table 'forks' should have notnull=1 as in 'docs', but instead notnull=0/,
+  },
+  {
+    name: 'forks column with a different default',
+    sql: [
+      validDocs.replace('updatedAt TEXT NOT NULL', "$&, name TEXT DEFAULT 'a'"),
+      validBacklinks,
+      validForks.replace(
+        'updatedAt TEXT NOT NULL',
+        "$&, name TEXT DEFAULT 'b'",
+      ),
+    ],
+    error: /Column 'name' in table 'forks' should have dflt_value='a'/,
   },
 ]
 

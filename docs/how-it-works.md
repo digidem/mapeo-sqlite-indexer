@@ -58,7 +58,12 @@ database as it was.
 ## Invariants
 
 These hold after every batch, and the tests check them for every possible
-ordering of a few graphs:
+ordering of a few graphs. They rely on `getWinner` being a consistent order:
+whichever order its arguments are in, it prefers the same document, and if it
+prefers a to b and b to c, it prefers a to c. The head is found by comparing
+heads in pairs, in an order that depends on how the versions arrived, so an
+inconsistent `getWinner` can choose a different head for a different order.
+`defaultGetWinner` is consistent.
 
 - A row's `versionId` and `forks` are, together, the heads of that document
   among the versions indexed so far, and `versionId` is the one `getWinner`
@@ -68,14 +73,6 @@ ordering of a few graphs:
   different content: an indexed version is not rewritten.
 
 ## Known limitations
-
-### `getWinner` must be a consistent order
-
-The head is the winner of every head, found by comparing them in pairs in an
-order that depends on how the versions arrived. That only gives one answer if
-`getWinner` is consistent: whichever order its arguments are in, it prefers the
-same document, and if it prefers a to b and b to c, it prefers a to c.
-`defaultGetWinner` is.
 
 ### Forks indexed before fork documents were stored
 

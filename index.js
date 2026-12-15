@@ -127,8 +127,9 @@ export class SqliteIndexer {
       WHERE versionId = ?`,
     )
     this.#writeForkSql = db.prepare(
-      `INSERT OR IGNORE INTO ${forkTable} (${columns.join(',')})
-      VALUES (${values.join(',')})`,
+      `INSERT INTO ${forkTable} (${columns.join(',')})
+      VALUES (${values.join(',')})
+      ON CONFLICT (versionId) DO NOTHING`,
     )
     this.#deleteForkSql = db.prepare(
       `DELETE FROM ${forkTable} WHERE versionId = ?`,
@@ -137,8 +138,9 @@ export class SqliteIndexer {
     const selectColumns = (forks) =>
       columns.map((name) => (name === '"forks"' ? forks : name)).join(',')
     this.#moveHeadToForksSql = db.prepare(
-      `INSERT OR REPLACE INTO ${forkTable} (${columns.join(',')})
-      SELECT ${selectColumns("'[]'")} FROM ${docTable} WHERE docId = ?`,
+      `INSERT INTO ${forkTable} (${columns.join(',')})
+      SELECT ${selectColumns("'[]'")} FROM ${docTable} WHERE docId = ?
+      ON CONFLICT (versionId) DO NOTHING`,
     )
     this.#promoteForkSql = db.prepare(
       `INSERT INTO ${docTable} (${columns.join(',')})
@@ -211,8 +213,15 @@ export class SqliteIndexer {
           this.#updateForks(doc.docId, existing.forks)
         }
       } else if (this.isLinked(existing.versionId)) {
-        if (isFork) existing.forks.splice(forkIndex, 1)
-        this.#replaceHead(existing, doc)
+        if (!isFork) {
+          this.#replaceHead(existing, doc)
+        } else if (this.#getForkSql.get(doc.versionId)) {
+          // The stored copy is a candidate: an indexed version is not rewritten
+          this.#replaceHead(existing, undefined)
+        } else {
+          existing.forks.splice(forkIndex, 1)
+          this.#replaceHead(existing, doc)
+        }
       } else if (!isFork) {
         // The head is already the winner of every other head
         if (this.#getWinner(existing, doc) === existing) {
@@ -224,6 +233,8 @@ export class SqliteIndexer {
           existing.forks.push(existing.versionId)
           this.#writeDoc(this.#writeDocSql, doc, existing.forks)
         }
+      } else if (forksChanged) {
+        this.#updateForks(doc.docId, existing.forks)
       }
     }
   }
@@ -393,9 +404,19 @@ function assertForkTableSchema(tableName, columns, docTableName, docColumns) {
   for (const docColumn of docColumns) {
     const column = columns.find((c) => c.name === docColumn.name)
     assert(
-      column && column.type === docColumn.type,
-      `Table '${tableName}' must have a column '${docColumn.name}' of type ${docColumn.type}`,
+      column,
+      `Table '${tableName}' must have a column '${docColumn.name}'`,
     )
+    for (const prop of /** @type {const} */ ([
+      'type',
+      'notnull',
+      'dflt_value',
+    ])) {
+      assert(
+        column[prop] === docColumn[prop],
+        `Column '${column.name}' in table '${tableName}' should have ${prop}=${docColumn[prop]} as in '${docTableName}', but instead ${prop}=${column[prop]}`,
+      )
+    }
     assert(
       column.pk > 0 === (column.name === 'versionId'),
       `Table '${tableName}' must have versionId as its only primary key column`,
