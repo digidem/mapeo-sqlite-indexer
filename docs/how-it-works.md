@@ -97,9 +97,3 @@ The head already in the table is read back with only `docId`, `versionId`,
 property will find it on the incoming document but not on the existing one.
 The existing head is always the first argument, so a `getWinner` can tell the
 two apart, and can look up anything else it needs by `versionId`.
-
-### Column defaults are read once
-
-A property that is `null` or missing is written as the column's default, which
-is evaluated when the indexer is constructed. A default that is not a constant,
-such as `CURRENT_TIMESTAMP`, keeps the value it had at that moment.
