@@ -1,165 +1,189 @@
-# @mapeo/sqlite-indexer
+# @comapeo/sqlite-indexer
 
-[![Node.js CI](https://github.com/digidem/mapeo-sqlite-indexer/workflows/Node.js%20CI/badge.svg)](https://github.com/digidem/mapeo-sqlite-indexer/actions/workflows/node.js.yml)
-[![Coverage Status](https://coveralls.io/repos/github/digidem/mapeo-sqlite-indexer/badge.svg)](https://coveralls.io/github/digidem/mapeo-sqlite-indexer)
-[![Npm package version](https://img.shields.io/npm/v/@mapeo/sqlite-indexer)](https://npmjs.com/package/@mapeo/sqlite-indexer)
+[![npm version](https://img.shields.io/npm/v/@comapeo/sqlite-indexer.svg)](https://www.npmjs.com/package/@comapeo/sqlite-indexer)
+[![CI](https://github.com/digidem/mapeo-sqlite-indexer/actions/workflows/test.yml/badge.svg)](https://github.com/digidem/mapeo-sqlite-indexer/actions/workflows/test.yml)
+[![codecov](https://codecov.io/github/digidem/mapeo-sqlite-indexer/graph/badge.svg)](https://codecov.io/github/digidem/mapeo-sqlite-indexer)
 
-Index Mapeo data in a [SQLite](https://sqlite.org/) database.
+Index CoMapeo documents in a [SQLite](https://sqlite.org/) database.
 
-Mapeo data is stored in multiple append-only logs (we use [Hypercore](https://github.com/hypercore-protocol/hypercore-next)). The data is structured as a Directed Acylclic Graph (DAG) for each document `id`: each edit of a particular document is stored as a new document that points to its "parent". This can result in "forks": the same parent can be edited in two different instances of Mapeo, resulting in two versions of the same document.
+CoMapeo stores every edit of a document as a new version that links to the
+version(s) it replaces, so the versions of one document form a graph. Two
+devices can edit the same version while offline, which leaves the document with
+more than one latest version: it is "forked".
 
-This indexer accepts batches of Mapeo documents of a particular type (namespace) and indexes the "head" document. If a document is forked then a "winner" is chosen deterministically, either by a timestamp or by comparing version ids. The documents heads are stored in a [SQLite](https://sqlite.org/) database, so that further querying and indexing of the documents is done within SQLite.
+This indexer takes versions in any order and keeps one row per document in a
+SQLite table: the "head" (the latest version), with the version ids of any other
+forks in a `forks` column. When a document is forked, the head is the fork with
+the latest `updatedAt`. All other querying is then done with SQLite.
 
-Any document that is indexed must have the following type:
+For how it works and its known limitations see
+[docs/how-it-works.md](docs/how-it-works.md). For getting the most speed out of
+it see [docs/performance.md](docs/performance.md).
 
-```ts
-type IndexableDocument = {
-  id: string
-  version: string
-  links: string[]
-  timestamp?: string | number
-  [otherProp: string]: any
-}
+Previously published as `@mapeo/sqlite-indexer`.
+
+## Installation
+
+```sh
+npm install @comapeo/sqlite-indexer better-sqlite3
 ```
 
-The SQLite database must include a table for storing these documents that must at a minimum include these columns, but can contain additional columns:
-
-```sql
-CREATE TABLE IF NOT EXISTS docs
-  (
-    id TEXT PRIMARY KEY NOT NULL,
-    version TEXT NOT NULL,
-    links TEXT NOT NULL,
-    forks TEXT NOT NULL
-  )
-```
-
-The database must also include a table for storing "backlinks" (used internally for indexing which documents are already linked):
-
-```sql
-  CREATE TABLE IF NOT EXISTS backlinks
-    (version TEXT PRIMARY KEY NOT NULL)
-```
-
-For maximum performance, active [Write-Ahead Logging](https://sqlite.org/wal.html) and create the tables [`WITHOUT ROWID`](https://sqlite.org/withoutrowid.html).
-
-## Table of Contents
-
-- [Install](#install)
-- [Usage](#usage)
-- [API](#api)
-- [Maintainers](#maintainers)
-- [Contributing](#contributing)
-- [License](#license)
-
-## Install
-
-```
-npm install @mapeo/sqlite-indexer
-```
+[`better-sqlite3`](https://github.com/WiseLibs/better-sqlite3) is a peer
+dependency. Requires Node 24 or later.
 
 ## Usage
 
 ```js
+import { SqliteIndexer } from '@comapeo/sqlite-indexer'
 import Database from 'better-sqlite3'
-
-import SQLiteIndexer from './index.js'
 
 const db = new Database(':memory:')
 
-db.pragma('journal_mode = WAL')
-
-db.prepare(
-  `CREATE TABLE IF NOT EXISTS docs
-  (
-    id TEXT PRIMARY KEY NOT NULL,
-    version TEXT NOT NULL,
+db.exec(`
+  CREATE TABLE docs (
+    docId TEXT PRIMARY KEY NOT NULL,
+    versionId TEXT NOT NULL,
     links TEXT NOT NULL,
-    forks TEXT NOT NULL
-    ${extraColumns ? ', ' + extraColumns : ''}
-  )
-  WITHOUT ROWID`,
-).run()
+    forks TEXT NOT NULL,
+    updatedAt TEXT NOT NULL,
+    name TEXT
+  );
+  CREATE TABLE backlinks (versionId TEXT PRIMARY KEY NOT NULL) WITHOUT ROWID;
+`)
 
-db.prepare(
-  `CREATE TABLE IF NOT EXISTS backlinks
-  (version TEXT PRIMARY KEY NOT NULL)
-  WITHOUT ROWID`,
-).run()
-
-const docs = [
-  { id: 'A', version: '1', links: [] },
-  { id: 'A', version: '2', links: ['1'] },
-  { id: 'A', version: '3', links: ['1'] },
-  { id: 'A', version: '4', links: ['2', '3'] },
-]
-
-const indexer = new SQLiteIndexer(db, {
+const indexer = new SqliteIndexer(db, {
   docTableName: 'docs',
   backlinkTableName: 'backlinks',
 })
 
-indexer.batch(docs)
+indexer.batch([
+  { docId: 'A', versionId: '1', links: [], updatedAt: '2026-01-01', name: 'a' },
+  {
+    docId: 'A',
+    versionId: '2',
+    links: ['1'],
+    updatedAt: '2026-01-02',
+    name: 'b',
+  },
+  {
+    docId: 'A',
+    versionId: '3',
+    links: ['1'],
+    updatedAt: '2026-01-03',
+    name: 'c',
+  },
+])
 
-const A = db.prepare('SELECT * FROM docs WHERE id = A').run()
-// { id: 'A', version: '4', links: '2,3', forks: null }
+db.prepare('SELECT * FROM docs').all()
+// [{
+//   docId: 'A',
+//   versionId: '3',
+//   links: '["1"]',
+//   forks: '["2"]',
+//   updatedAt: '2026-01-03',
+//   name: 'c'
+// }]
 ```
+
+## Tables
+
+The indexer does not create tables. It needs two, and checks them when it is
+constructed.
+
+A table for the documents, with at least these columns. Add a column for every
+other document property you want to query:
+
+```sql
+CREATE TABLE docs (
+  docId TEXT PRIMARY KEY NOT NULL,
+  versionId TEXT NOT NULL,
+  links TEXT NOT NULL,     -- JSON array of version ids
+  forks TEXT NOT NULL,     -- JSON array of version ids
+  updatedAt TEXT NOT NULL
+)
+```
+
+A table with a single column, which records every version that another version
+links to:
+
+```sql
+CREATE TABLE backlinks (versionId TEXT PRIMARY KEY NOT NULL) WITHOUT ROWID
+```
+
+Each document type needs its own pair of tables and its own indexer.
 
 ## API
 
-### const indexer = new SQLiteIndexer(db, opts)
+### `new SqliteIndexer(db, options)`
 
-### db
+- `db`: a `better-sqlite3` `Database`.
+- `options.docTableName`: name of the table for the indexed documents.
+- `options.backlinkTableName`: name of the backlinks table.
+- `options.getWinner` (optional): `(existing, incoming) => existing | incoming`,
+  which chooses the head when a document is forked. It must return one of its
+  two arguments. `existing` is always the head already in the table, and it
+  only has the properties `docId`, `versionId`, `links`, `forks` and
+  `updatedAt`, whatever other columns the table has. `incoming` is the document
+  passed to `batch()`. Defaults to
+  [`defaultGetWinner`](#defaultgetwinnerdoca-docb).
 
-_Required_\
-Type: `BetterSqlite3.Database`
+Throws if either table is missing or does not have the columns described above.
 
-An instance of a [`better-sqlite3`](https://github.com/JoshuaWise/better-sqlite3) database.
+### `indexer.batch(docs)`
 
-### opts
+Index an array of documents in one transaction. Each document needs:
 
-_Required_\
-Type: `object`
+- `docId: string`: the same for every version of a document.
+- `versionId: string`: unique to this version.
+- `links: string[]`: the `versionId`s of the versions this one replaces. Empty
+  for the first version.
+- `updatedAt: string`: used to choose the head of a forked document. Strings are
+  compared as they are, so use a format that sorts by time, such as ISO 8601 in
+  UTC.
 
-#### opts.docTableName
+Documents can arrive in any order, across any number of batches, and it does no
+harm to index the same document twice. A version that is already indexed is not
+written again, so to re-index after changing what is written for a version (a
+new column, say), call `deleteAll()` first.
 
-_Required_\
-Type: `string`
+Every other property with a matching column is written to it: booleans as `1` or
+`0`, arrays and objects as JSON. A property that is `null` or missing gets the
+column's default. Properties without a column are ignored.
 
-The name of the table for storing the indexed documents.
+Larger batches are much faster than small ones: see
+[docs/performance.md](docs/performance.md).
 
-#### opts.backlinkTableName
+### `indexer.isLinked(versionId)`
 
-_Required_\
-Type: `string`
+Returns `true` if an indexed document links to `versionId`, which means that
+version is not a head.
 
-The name of the table for storing backlinks (used internally for indexing).
+### `indexer.deleteAll()`
 
-### indexer.batch(docs)
+Delete everything from both tables, to index again from scratch.
 
-Index an array of documents. Documents can be in any order. Documents must have an `id` property, a `version` property that is unique, and a `links` property which is an array of version ids for the documents parent(s).
+### `defaultGetWinner(docA, docB)`
 
-### indexer.deleteAll()
+Returns the document with the later `updatedAt`, or if they are equal, the one
+with the greater `versionId`.
 
-Delete all documents and backlinks. Useful if you want to reset the index.
+## Benchmarks
 
-### docs
+`npm run bench` (after `npm install --prefix bench`) indexes documents shaped
+like CoMapeo observations and compares the working tree with the last version
+published as `@mapeo/sqlite-indexer`. Documents indexed per second, in batches
+of 100, on Node 24 and an Apple M2 Pro:
 
-_Requires_\
-Type: `Array<{ id: string, version: string, links: string[] }>`
+| Scenario                              | v1.0.2  | Now     | Change |
+| ------------------------------------- | ------- | ------- | ------ |
+| New docs, no edits                    | 40,400  | 43,500  | +8%    |
+| 4 edits per doc, oldest first         | 44,200  | 64,700  | +46%   |
+| 4 edits per doc, newest first         | 112,000 | 122,600 | +10%   |
+| 3 forks per doc                       | 48,500  | 70,100  | +45%   |
+| Index, then index the same docs again | 51,300  | 102,200 | +99%   |
 
-Additional properties will be ignored but included in the SQLite table. The document stored in SQLite will have a `forks` property which is an comma-separated string of version ids for other forks of the document `id`, if forks exist.
-
-## Maintainers
-
-[@digidem](https://github.com/digidem)
-
-## Contributing
-
-PRs accepted.
-
-Small note: If editing the README, please conform to the [standard-readme](https://github.com/RichardLitt/standard-readme) specification.
+Differences under 10% are within the noise between runs.
 
 ## License
 
-MIT © 2025 Awana Digital
+MIT
