@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { create, permute, readDocs, version } from './helpers.js'
+import { create, permute, readDocs, readForkIds, version } from './helpers.js'
 
 /**
  * Each graph is indexed in every possible order, and after indexing the first
@@ -68,6 +68,24 @@ const graphs = [
       { versionId: '5', forks: ['4'] },
     ],
   },
+  {
+    name: 'timestamps that go backwards along a history',
+    docs: [
+      version('1', [], '5'),
+      version('2', ['1'], '1'),
+      version('3', ['1'], '3'),
+      version('4', ['2'], '2'),
+      version('5', ['3'], '0'),
+    ],
+    expected: [
+      { versionId: '1', forks: [] },
+      { versionId: '2', forks: [] },
+      { versionId: '3', forks: ['2'] },
+      { versionId: '3', forks: ['4'] },
+      // 5 replaces 3, and must be compared with the stored fork 4
+      { versionId: '4', forks: ['5'] },
+    ],
+  },
 ]
 
 for (const { name, docs, expected } of graphs) {
@@ -84,6 +102,7 @@ for (const { name, docs, expected } of graphs) {
           [{ ...head, forks: expected[count - 1].forks }],
           `indexed in order ${permutation.map((doc) => doc.versionId)}`,
         )
+        assert.deepEqual(readForkIds(db), expected[count - 1].forks)
         indexer.deleteAll()
       }
     }
@@ -122,15 +141,17 @@ test('docs indexed again after the docs table is emptied', () => {
   }
 })
 
-test('a head that turned out to be linked is replaced when a fork is indexed again', () => {
+test('a fork stored without its document is promoted when it is indexed again', () => {
   const { db, indexer } = create()
   const head = version('3', ['2'], '2026-01-02')
   indexer.batch([
     head,
     // Has a later updatedAt than its descendants, so it is chosen as the head
     version('1', [], '2026-01-03'),
-    version('2', ['1'], '2026-01-01'),
   ])
+  // As in a database indexed before fork documents were stored
+  db.exec('DELETE FROM forks')
+  indexer.batch([version('2', ['1'], '2026-01-01')])
   assert.deepEqual(
     readDocs(db).map(({ versionId, forks }) => ({ versionId, forks })),
     [{ versionId: '1', forks: ['3'] }],
@@ -211,29 +232,27 @@ test('getWinner is called with the indexed head first, then the incoming doc', (
   assert.equal(readDocs(db)[0].versionId, '2', 'the returned doc is the head')
 })
 
-// Forks are stored as version ids only, so the indexer can't compare a new
-// head against them, nor promote one when the head turns out to be linked.
-// See "Known limitations" in docs/how-it-works.md.
-test(
-  'head does not depend on index order when an edit has an older updatedAt than its parent',
-  { todo: 'needs the fork docs to be stored, not only their version ids' },
-  () => {
-    const docs = [
-      version('1', [], '2026-01-09'),
-      version('2', ['1'], '2026-01-01'),
-      version('3', ['2'], '2026-01-01'),
-    ]
-    for (const permutation of permute(docs)) {
+test('head does not depend on index order when an edit has an older updatedAt than its parent', () => {
+  const docs = [
+    version('1', [], '2026-01-09'),
+    version('2', ['1'], '2026-01-01'),
+    version('3', ['2'], '2026-01-01'),
+  ]
+  for (const permutation of permute(docs)) {
+    for (const batchSize of [1, permutation.length]) {
       const { db, indexer } = create()
-      indexer.batch(permutation)
+      for (let i = 0; i < permutation.length; i += batchSize) {
+        indexer.batch(permutation.slice(i, i + batchSize))
+      }
       assert.deepEqual(
         readDocs(db),
         [{ ...docs[2], forks: [] }],
         `indexed in order ${permutation.map((doc) => doc.versionId)}`,
       )
+      assert.deepEqual(readForkIds(db), [])
     }
-  },
-)
+  }
+})
 
 test('isLinked() is true once a doc that links to the version is indexed', () => {
   const { indexer } = create()

@@ -93,10 +93,18 @@ function run(Indexer, docs) {
       tags text NOT NULL, metadata text, presetRef text, forks text NOT NULL
     );
     CREATE TABLE observation_backlink (versionId text PRIMARY KEY NOT NULL);
+    CREATE TABLE observation_fork (
+      docId text NOT NULL, versionId text PRIMARY KEY NOT NULL,
+      originalVersionId text NOT NULL, schemaName text NOT NULL,
+      createdAt text NOT NULL, updatedAt text NOT NULL, links text NOT NULL,
+      deleted integer NOT NULL, lat real, lon real, attachments text NOT NULL,
+      tags text NOT NULL, metadata text, presetRef text, forks text NOT NULL
+    );
   `)
   const indexer = new Indexer(db, {
     docTableName: 'observation',
     backlinkTableName: 'observation_backlink',
+    forkTableName: 'observation_fork',
   })
   const start = performance.now()
   for (let i = 0; i < docs.length; i += batchSize) {

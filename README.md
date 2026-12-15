@@ -49,11 +49,20 @@ db.exec(`
     name TEXT
   );
   CREATE TABLE backlinks (versionId TEXT PRIMARY KEY NOT NULL) WITHOUT ROWID;
+  CREATE TABLE forks (
+    docId TEXT NOT NULL,
+    versionId TEXT PRIMARY KEY NOT NULL,
+    links TEXT NOT NULL,
+    forks TEXT NOT NULL,
+    updatedAt TEXT NOT NULL,
+    name TEXT
+  );
 `)
 
 const indexer = new SqliteIndexer(db, {
   docTableName: 'docs',
   backlinkTableName: 'backlinks',
+  forkTableName: 'forks',
 })
 
 indexer.batch([
@@ -87,7 +96,7 @@ db.prepare('SELECT * FROM docs').all()
 
 ## Tables
 
-The indexer does not create tables. It needs two, and checks them when it is
+The indexer does not create tables. It needs three, and checks them when it is
 constructed.
 
 A table for the documents, with at least these columns. Add a column for every
@@ -110,7 +119,20 @@ links to:
 CREATE TABLE backlinks (versionId TEXT PRIMARY KEY NOT NULL) WITHOUT ROWID
 ```
 
-Each document type needs its own pair of tables and its own indexer.
+A table for the documents listed in `forks`, with the same columns as the
+documents table, but keyed by `versionId`:
+
+```sql
+CREATE TABLE forks (
+  docId TEXT NOT NULL,
+  versionId TEXT PRIMARY KEY NOT NULL,
+  links TEXT NOT NULL,
+  forks TEXT NOT NULL,
+  updatedAt TEXT NOT NULL
+)
+```
+
+Each document type needs its own three tables and its own indexer.
 
 ## API
 
@@ -119,15 +141,18 @@ Each document type needs its own pair of tables and its own indexer.
 - `db`: a `better-sqlite3` `Database`.
 - `options.docTableName`: name of the table for the indexed documents.
 - `options.backlinkTableName`: name of the backlinks table.
+- `options.forkTableName`: name of the forks table.
 - `options.getWinner` (optional): `(existing, incoming) => existing | incoming`,
   which chooses the head when a document is forked. It must return one of its
-  two arguments. `existing` is always the head already in the table, and it
-  only has the properties `docId`, `versionId`, `links`, `forks` and
-  `updatedAt`, whatever other columns the table has. `incoming` is the document
-  passed to `batch()`. Defaults to
+  two arguments, and must be a consistent order: the same choice whatever order
+  the arguments are in, and if it prefers a to b and b to c, it prefers a to c.
+  `existing` is always a head or fork already in the tables, and it only has
+  the properties `docId`, `versionId`, `links`, `forks` and `updatedAt`,
+  whatever other columns the table has. `incoming` is the document passed to
+  `batch()`, or another stored fork. Defaults to
   [`defaultGetWinner`](#defaultgetwinnerdoca-docb).
 
-Throws if either table is missing or does not have the columns described above.
+Throws if any table is missing or does not have the columns described above.
 
 ### `indexer.batch(docs)`
 
@@ -160,7 +185,7 @@ version is not a head.
 
 ### `indexer.deleteAll()`
 
-Delete everything from both tables, to index again from scratch.
+Delete everything from all three tables, to index again from scratch.
 
 ### `defaultGetWinner(docA, docB)`
 

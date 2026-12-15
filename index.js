@@ -14,12 +14,12 @@ import assert from 'node:assert'
  */
 /**
  * Chooses which of two forks of a document is stored as its head, and must
- * return one of its arguments. `existing` is the head already in the table,
- * read back with only the properties of `IndexedDocument`. `incoming` is the
- * document being indexed.
+ * return one of its arguments. `existing` is a head or fork already in the
+ * tables, read back with only the properties of `IndexedDocument`. `incoming`
+ * is the document being indexed, or another stored fork.
  *
  * @template {IndexableDocument} [TDoc=IndexableDocument]
- * @typedef {(existing: IndexedDocument, incoming: TDoc) => IndexedDocument | TDoc} GetWinner
+ * @typedef {(existing: IndexedDocument, incoming: IndexedDocument | TDoc) => IndexedDocument | TDoc} GetWinner
  */
 /** @typedef {{ type: string, pk: number, cid: number, notnull: 1 | 0, dflt_value: string | null, name: string }} ColumnInfo */
 /** @typedef {Record<string, Partial<Omit<ColumnInfo, 'name'>>>} ColumnSchema */
@@ -47,6 +47,11 @@ export class SqliteIndexer {
   #getDocSql
   #writeDocSql
   #updateForksSql
+  #getForkSql
+  #writeForkSql
+  #deleteForkSql
+  #moveHeadToForksSql
+  #promoteForkSql
   #isLinkedSql
   #writeBacklinkSql
   #deleteAll
@@ -56,14 +61,21 @@ export class SqliteIndexer {
    * @param {object} options
    * @param {string} options.docTableName - Name of the Sqlite table that stores the indexed documents
    * @param {string} options.backlinkTableName - Name of the Sqlite table that stores the backlinks
+   * @param {string} options.forkTableName - Name of the Sqlite table that stores the documents listed in `forks`
    * @param {GetWinner<TDoc>} [options.getWinner] - Chooses the head of a forked document. Defaults to `defaultGetWinner`
    */
   constructor(
     db,
-    { docTableName, backlinkTableName, getWinner = defaultGetWinner },
+    {
+      docTableName,
+      backlinkTableName,
+      forkTableName,
+      getWinner = defaultGetWinner,
+    },
   ) {
     const docTable = quote(docTableName)
     const backlinkTable = quote(backlinkTableName)
+    const forkTable = quote(forkTableName)
     const docColumns = getColumns(db, docTableName)
     assertMatchingSchema(docTableName, docColumns, docSchema)
     assert(
@@ -76,6 +88,12 @@ export class SqliteIndexer {
       `Backlinks table should have 1 column, but instead had ${backlinkColumns.length}`,
     )
     assertMatchingSchema(backlinkTableName, backlinkColumns, backlinkSchema)
+    assertForkTableSchema(
+      forkTableName,
+      getColumns(db, forkTableName),
+      docTableName,
+      docColumns,
+    )
 
     this.#getWinner = getWinner
     this.#columnNames = docColumns.map(({ name }) => name)
@@ -103,6 +121,33 @@ export class SqliteIndexer {
     this.#updateForksSql = db.prepare(
       `UPDATE ${docTable} SET forks = ? WHERE docId = ?`,
     )
+    this.#getForkSql = db.prepare(
+      `SELECT docId, versionId, links, forks, updatedAt
+      FROM ${forkTable}
+      WHERE versionId = ?`,
+    )
+    this.#writeForkSql = db.prepare(
+      `INSERT OR IGNORE INTO ${forkTable} (${columns.join(',')})
+      VALUES (${values.join(',')})`,
+    )
+    this.#deleteForkSql = db.prepare(
+      `DELETE FROM ${forkTable} WHERE versionId = ?`,
+    )
+    /** @param {string} forks */
+    const selectColumns = (forks) =>
+      columns.map((name) => (name === '"forks"' ? forks : name)).join(',')
+    this.#moveHeadToForksSql = db.prepare(
+      `INSERT OR REPLACE INTO ${forkTable} (${columns.join(',')})
+      SELECT ${selectColumns("'[]'")} FROM ${docTable} WHERE docId = ?`,
+    )
+    this.#promoteForkSql = db.prepare(
+      `INSERT INTO ${docTable} (${columns.join(',')})
+      SELECT ${selectColumns('?')} FROM ${forkTable} WHERE versionId = ?
+      ON CONFLICT (docId) DO UPDATE SET ${columns
+        .filter((name) => name !== '"docId"')
+        .map((name) => `${name} = excluded.${name}`)
+        .join(',')}`,
+    )
     this.#isLinkedSql = db
       .prepare(`SELECT 1 FROM ${backlinkTable} WHERE versionId = ?`)
       .pluck()
@@ -112,10 +157,12 @@ export class SqliteIndexer {
 
     const deleteDocsSql = db.prepare(`DELETE FROM ${docTable}`)
     const deleteBacklinksSql = db.prepare(`DELETE FROM ${backlinkTable}`)
+    const deleteForksSql = db.prepare(`DELETE FROM ${forkTable}`)
     /** @type {() => void} */
     this.#deleteAll = db.transaction(() => {
       deleteDocsSql.run()
       deleteBacklinksSql.run()
+      deleteForksSql.run()
     })
 
     /**
@@ -139,12 +186,15 @@ export class SqliteIndexer {
         const forkIndex = existing.forks.indexOf(link)
         if (forkIndex === -1) continue
         existing.forks.splice(forkIndex, 1)
+        this.#deleteForkSql.run(link)
         forksChanged = true
       }
 
       if (!existing) {
         // A doc that is already linked is not a head, so it is not indexed
-        if (!this.isLinked(doc.versionId)) this.#writeDoc(doc, [])
+        if (!this.isLinked(doc.versionId)) {
+          this.#writeDoc(this.#writeDocSql, doc, [])
+        }
         continue
       }
 
@@ -154,20 +204,63 @@ export class SqliteIndexer {
 
       // A fork is never linked: a link to it removes it from forks
       if (isHead || (!isFork && this.isLinked(doc.versionId))) {
-        if (forksChanged) this.#updateForks(doc.docId, existing.forks)
+        if (!isHead && doc.links.includes(existing.versionId)) {
+          // The head is no longer a head, and this doc is not one either
+          this.#replaceHead(existing, undefined)
+        } else if (forksChanged) {
+          this.#updateForks(doc.docId, existing.forks)
+        }
       } else if (this.isLinked(existing.versionId)) {
-        // The indexed doc is no longer a head, so this doc replaces it
         if (isFork) existing.forks.splice(forkIndex, 1)
-        this.#writeDoc(doc, existing.forks)
+        this.#replaceHead(existing, doc)
       } else if (!isFork) {
+        // The head is already the winner of every other head
         if (this.#getWinner(existing, doc) === existing) {
           existing.forks.push(doc.versionId)
+          this.#writeDoc(this.#writeForkSql, doc, [])
           this.#updateForks(doc.docId, existing.forks)
         } else {
+          this.#moveHeadToForksSql.run(doc.docId)
           existing.forks.push(existing.versionId)
-          this.#writeDoc(doc, existing.forks)
+          this.#writeDoc(this.#writeDocSql, doc, existing.forks)
         }
       }
+    }
+  }
+
+  /**
+   * Replace a head that is now linked with the winner of `incoming` (when it
+   * is a head) and the stored forks.
+   *
+   * @param {IndexedDocument} existing - its `forks` must not include `incoming`
+   * @param {TDoc | undefined} incoming
+   */
+  #replaceHead(existing, incoming) {
+    /** @type {Array<IndexedDocument | TDoc>} */
+    const candidates = []
+    for (const versionId of existing.forks) {
+      const fork = this.#readRow(this.#getForkSql.get(versionId))
+      // A fork indexed before fork documents were stored can't be promoted
+      if (fork) candidates.push(fork)
+    }
+    if (incoming) candidates.push(incoming)
+    if (candidates.length === 0) {
+      this.#updateForks(existing.docId, existing.forks)
+      return
+    }
+    // Stored forks come first, so only the last comparison can return `incoming`
+    const winner = candidates.reduce((a, b) =>
+      this.#getWinner(/** @type {IndexedDocument} */ (a), b),
+    )
+    const forks = existing.forks.filter((id) => id !== winner.versionId)
+    if (incoming && winner !== incoming) forks.push(incoming.versionId)
+    if (winner === incoming) {
+      this.#deleteForkSql.run(incoming.versionId)
+      this.#writeDoc(this.#writeDocSql, incoming, forks)
+    } else {
+      if (incoming) this.#writeDoc(this.#writeForkSql, incoming, [])
+      this.#promoteForkSql.run(JSON.stringify(forks), winner.versionId)
+      this.#deleteForkSql.run(winner.versionId)
     }
   }
 
@@ -176,19 +269,29 @@ export class SqliteIndexer {
    * @returns {IndexedDocument | undefined}
    */
   #getDoc(docId) {
-    const row = /** @type {any} */ (this.#getDocSql.get(docId))
+    const row = this.#readRow(this.#getDocSql.get(docId))
+    if (row) row.docId = docId
+    return row
+  }
+
+  /**
+   * @param {unknown} result
+   * @returns {IndexedDocument | undefined}
+   */
+  #readRow(result) {
+    const row = /** @type {any} */ (result)
     if (!row) return
-    row.docId = docId
     row.links = parseStringArray(row.links)
     row.forks = parseStringArray(row.forks)
     return row
   }
 
   /**
+   * @param {import('better-sqlite3').Statement} statement
    * @param {TDoc} doc
    * @param {string[]} forks
    */
-  #writeDoc(doc, forks) {
+  #writeDoc(statement, doc, forks) {
     const columnNames = this.#columnNames
     const params = new Array(columnNames.length)
     for (let i = 0; i < columnNames.length; i++) {
@@ -207,7 +310,7 @@ export class SqliteIndexer {
         params[i] = value
       }
     }
-    this.#writeDocSql.run(params)
+    statement.run(params)
   }
 
   /**
@@ -271,6 +374,33 @@ function getColumns(db, tableName) {
   )
   assert(columns.length > 0, `Table ${tableName} does not exist`)
   return columns
+}
+
+/**
+ * The fork table holds rows copied to and from the doc table, so it needs the
+ * same columns, keyed by versionId.
+ *
+ * @param {string} tableName
+ * @param {ColumnInfo[]} columns
+ * @param {string} docTableName
+ * @param {ColumnInfo[]} docColumns
+ */
+function assertForkTableSchema(tableName, columns, docTableName, docColumns) {
+  assert(
+    columns.length === docColumns.length,
+    `Table '${tableName}' must have the same columns as '${docTableName}'`,
+  )
+  for (const docColumn of docColumns) {
+    const column = columns.find((c) => c.name === docColumn.name)
+    assert(
+      column && column.type === docColumn.type,
+      `Table '${tableName}' must have a column '${docColumn.name}' of type ${docColumn.type}`,
+    )
+    assert(
+      column.pk > 0 === (column.name === 'versionId'),
+      `Table '${tableName}' must have versionId as its only primary key column`,
+    )
+  }
 }
 
 /**

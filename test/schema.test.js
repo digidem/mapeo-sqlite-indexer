@@ -10,6 +10,10 @@ const validDocs = `CREATE TABLE docs (
   links TEXT NOT NULL, forks TEXT NOT NULL, updatedAt TEXT NOT NULL
 )`
 const validBacklinks = `CREATE TABLE backlinks (versionId TEXT PRIMARY KEY NOT NULL)`
+const validForks = `CREATE TABLE forks (
+  docId TEXT NOT NULL, versionId TEXT PRIMARY KEY NOT NULL,
+  links TEXT NOT NULL, forks TEXT NOT NULL, updatedAt TEXT NOT NULL
+)`
 
 const invalid = [
   {
@@ -69,17 +73,53 @@ const invalid = [
     sql: [validDocs, validBacklinks.replace('versionId', 'version')],
     error: /Table 'backlinks' must have a column 'versionId'/,
   },
+  {
+    name: 'missing forks table',
+    sql: [validDocs, validBacklinks],
+    error: /Table forks does not exist/,
+  },
+  {
+    name: 'forks table without a column of the docs table',
+    sql: [
+      validDocs.replace('updatedAt TEXT NOT NULL', '$&, name TEXT'),
+      validBacklinks,
+      validForks.replace('updatedAt TEXT NOT NULL', '$&, note TEXT'),
+    ],
+    error: /Table 'forks' must have a column 'name' of type TEXT/,
+  },
+  {
+    name: 'forks table with a different number of columns',
+    sql: [
+      validDocs,
+      validBacklinks,
+      validForks.replace('updatedAt TEXT NOT NULL', '$&, note TEXT'),
+    ],
+    error: /Table 'forks' must have the same columns as 'docs'/,
+  },
+  {
+    name: 'forks table keyed by docId',
+    sql: [
+      validDocs,
+      validBacklinks,
+      validForks
+        .replace('versionId TEXT PRIMARY KEY', 'versionId TEXT')
+        .replace('docId TEXT NOT NULL', 'docId TEXT PRIMARY KEY NOT NULL'),
+    ],
+    error: /Table 'forks' must have versionId as its only primary key column/,
+  },
 ]
 
 for (const { name, sql, error } of invalid) {
   test(`constructor throws for ${name}`, () => {
     const db = new Database(':memory:')
     for (const statement of sql) db.exec(statement)
+    if (!/forks/i.test(name)) db.exec(validForks)
     assert.throws(
       () =>
         new SqliteIndexer(db, {
           docTableName: 'docs',
           backlinkTableName: 'backlinks',
+          forkTableName: 'forks',
         }),
       error,
     )
@@ -90,9 +130,11 @@ test('constructor accepts WITHOUT ROWID tables', () => {
   const db = new Database(':memory:')
   db.exec(validDocs + ' WITHOUT ROWID')
   db.exec(validBacklinks + ' WITHOUT ROWID')
+  db.exec(validForks + ' WITHOUT ROWID')
   const indexer = new SqliteIndexer(db, {
     docTableName: 'docs',
     backlinkTableName: 'backlinks',
+    forkTableName: 'forks',
   })
   indexer.batch([
     { docId: 'A', versionId: '1', links: [], updatedAt: '' },

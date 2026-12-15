@@ -37,12 +37,17 @@ test('missing and null properties get the column default', () => {
     { ...base, docId: 'A' },
     // prettier-ignore
     { ...base, docId: 'B', flag: null, name: null, code: null, list: null, note: null },
+    // Loses to version 1 on versionId, so it is written to the fork table
+    { ...base, docId: 'A', versionId: '0' },
   ])
   // prettier-ignore
   const defaults = { flag: 0, name: 'unnamed', code: '0', list: '[]', note: null }
   assert.deepEqual(db.prepare('SELECT * FROM docs ORDER BY docId').all(), [
-    { ...stored, docId: 'A', ...defaults },
+    { ...stored, docId: 'A', forks: '["0"]', ...defaults },
     { ...stored, docId: 'B', ...defaults },
+  ])
+  assert.deepEqual(db.prepare('SELECT * FROM forks').all(), [
+    { ...stored, docId: 'A', versionId: '0', ...defaults },
   ])
 })
 
@@ -116,18 +121,36 @@ test('table and column names that need quoting in SQL', () => {
       links TEXT NOT NULL, forks TEXT NOT NULL, updatedAt TEXT NOT NULL,
       "order" INTEGER
     );
-    CREATE TABLE "my-backlinks" (versionId TEXT PRIMARY KEY NOT NULL);`,
+    CREATE TABLE "my-backlinks" (versionId TEXT PRIMARY KEY NOT NULL);
+    CREATE TABLE "my ""forks""" (
+      docId TEXT NOT NULL, versionId TEXT PRIMARY KEY NOT NULL,
+      links TEXT NOT NULL, forks TEXT NOT NULL, updatedAt TEXT NOT NULL,
+      "order" INTEGER
+    );`,
   )
   /** @type {SqliteIndexer<import('./helpers.js').Doc>} */
   const indexer = new SqliteIndexer(db, {
     docTableName: 'my docs',
     backlinkTableName: 'my-backlinks',
+    forkTableName: 'my "forks"',
   })
   indexer.batch([
     { ...base, docId: 'A', order: 1 },
     { ...base, docId: 'A', versionId: '2', links: ['1'], order: 2 },
+    // A later edit of 1, so 2 is moved to the fork table
+    {
+      docId: 'A',
+      versionId: '3',
+      links: ['1'],
+      updatedAt: '2026-01-02',
+      order: 3,
+    },
   ])
   assert.deepEqual(db.prepare('SELECT * FROM "my docs"').all(), [
+    // prettier-ignore
+    { docId: 'A', versionId: '3', links: '["1"]', forks: '["2"]', updatedAt: '2026-01-02', order: 3 },
+  ])
+  assert.deepEqual(db.prepare('SELECT * FROM "my ""forks"""').all(), [
     { ...stored, docId: 'A', versionId: '2', links: '["1"]', order: 2 },
   ])
   indexer.deleteAll()

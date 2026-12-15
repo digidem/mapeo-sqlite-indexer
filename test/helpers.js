@@ -20,12 +20,21 @@ export function create({ extraColumns, getWinner } = {}) {
       updatedAt TEXT NOT NULL
       ${extraColumns ? ', ' + extraColumns : ''}
     );
-    CREATE TABLE backlinks (versionId TEXT PRIMARY KEY NOT NULL);`,
+    CREATE TABLE backlinks (versionId TEXT PRIMARY KEY NOT NULL);
+    CREATE TABLE forks (
+      docId TEXT NOT NULL,
+      versionId TEXT PRIMARY KEY NOT NULL,
+      links TEXT NOT NULL,
+      forks TEXT NOT NULL,
+      updatedAt TEXT NOT NULL
+      ${extraColumns ? ', ' + extraColumns : ''}
+    );`,
   )
   /** @type {SqliteIndexer<Doc>} */
   const indexer = new SqliteIndexer(db, {
     docTableName: 'docs',
     backlinkTableName: 'backlinks',
+    forkTableName: 'forks',
     getWinner,
   })
   return { db, indexer }
@@ -49,6 +58,18 @@ export function readDocs(db) {
         forks: JSON.parse(row.forks).sort(),
       }),
   )
+}
+
+/**
+ * The version ids in the fork table, which must be the ids in `forks`
+ *
+ * @param {Database.Database} db
+ */
+export function readForkIds(db) {
+  return db
+    .prepare('SELECT versionId FROM forks ORDER BY versionId')
+    .pluck()
+    .all()
 }
 
 /**
