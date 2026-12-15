@@ -1,8 +1,8 @@
 # @comapeo/sqlite-indexer
 
 [![npm version](https://img.shields.io/npm/v/@comapeo/sqlite-indexer.svg)](https://www.npmjs.com/package/@comapeo/sqlite-indexer)
-[![CI](https://github.com/digidem/mapeo-sqlite-indexer/actions/workflows/test.yml/badge.svg)](https://github.com/digidem/mapeo-sqlite-indexer/actions/workflows/test.yml)
-[![codecov](https://codecov.io/github/digidem/mapeo-sqlite-indexer/graph/badge.svg)](https://codecov.io/github/digidem/mapeo-sqlite-indexer)
+[![CI](https://github.com/digidem/comapeo-sqlite-indexer/actions/workflows/test.yml/badge.svg)](https://github.com/digidem/comapeo-sqlite-indexer/actions/workflows/test.yml)
+[![codecov](https://codecov.io/github/digidem/comapeo-sqlite-indexer/graph/badge.svg)](https://codecov.io/github/digidem/comapeo-sqlite-indexer)
 
 Index CoMapeo documents in a [SQLite](https://sqlite.org/) database.
 

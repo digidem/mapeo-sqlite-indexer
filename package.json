@@ -11,11 +11,11 @@
   "author": "Awana Digital",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/digidem/mapeo-sqlite-indexer.git"
+    "url": "git+https://github.com/digidem/comapeo-sqlite-indexer.git"
   },
-  "homepage": "https://github.com/digidem/mapeo-sqlite-indexer#readme",
+  "homepage": "https://github.com/digidem/comapeo-sqlite-indexer#readme",
   "bugs": {
-    "url": "https://github.com/digidem/mapeo-sqlite-indexer/issues"
+    "url": "https://github.com/digidem/comapeo-sqlite-indexer/issues"
   },
   "type": "module",
   "exports": {
