@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "sqlite-indexer-prev": "npm:@mapeo/sqlite-indexer@1.0.2"
+  }
+}

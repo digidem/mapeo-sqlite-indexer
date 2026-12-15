@@ -1,6 +1,7 @@
 // @ts-check
-import test from 'node:test'
 import assert from 'node:assert/strict'
+import test from 'node:test'
+
 import { create } from './utils.js'
 
 test('If doc has timestamp, it is used to select winner', async (t) => {
@@ -30,8 +31,8 @@ test('If doc has timestamp, it is used to select winner', async (t) => {
     }
 
     const head = api.getDoc(expected.docId)
-    // @ts-ignore
-    // eslint-disable-next-line no-unused-vars
+    // @ts-expect-error head may be undefined
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
     const { updatedAt, ...doc } = head
     assert.deepEqual(doc, expected)
   }
@@ -45,8 +46,8 @@ test('If doc has timestamp, it is used to select winner', async (t) => {
     }
 
     const head = api.getDoc(expected.docId)
-    // @ts-ignore
-    // eslint-disable-next-line no-unused-vars
+    // @ts-expect-error head may be undefined
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
     const { updatedAt, ...doc } = head
     assert.deepEqual(doc, expected)
   }
@@ -72,8 +73,8 @@ test('If doc has no timestamp, version is used to select a deterministic winner'
 
   indexer.batch(docs)
   const head = api.getDoc(expected.docId)
-  // @ts-ignore
-  // eslint-disable-next-line no-unused-vars
+  // @ts-expect-error head may be undefined
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const { updatedAt: _, ...doc } = head
   assert.deepEqual(doc, expected)
 })
