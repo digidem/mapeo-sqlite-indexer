@@ -184,6 +184,33 @@ test('a custom getWinner chooses between forks', () => {
   }
 })
 
+test('getWinner is called with the indexed head first, then the incoming doc', () => {
+  /** @type {unknown[][]} */
+  const calls = []
+  const { db, indexer } = create({
+    extraColumns: 'name TEXT',
+    getWinner: (existing, incoming) => {
+      // Copied because the indexer goes on to add to `existing.forks`
+      calls.push([structuredClone(existing), incoming])
+      return existing
+    },
+  })
+  const first = { ...version('2', ['1'], '2026-01-01'), name: 'first' }
+  const second = { ...version('3', ['1'], '2026-01-02'), name: 'second' }
+  indexer.batch([first])
+  indexer.batch([second])
+
+  assert.deepEqual(calls, [
+    [
+      // prettier-ignore
+      { docId: 'A', versionId: '2', links: ['1'], forks: [], updatedAt: '2026-01-01' },
+      second,
+    ],
+  ])
+  assert.equal(calls[0][1], second, 'the incoming doc is passed as it is')
+  assert.equal(readDocs(db)[0].versionId, '2', 'the returned doc is the head')
+})
+
 // Forks are stored as version ids only, so the indexer can't compare a new
 // head against them, nor promote one when the head turns out to be linked.
 // See "Known limitations" in docs/how-it-works.md.

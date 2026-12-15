@@ -1,8 +1,12 @@
 {
-  "name": "@mapeo/sqlite-indexer",
+  "name": "@comapeo/sqlite-indexer",
   "version": "1.0.2",
-  "description": "Index Mapeo data in a SQLite database",
-  "keywords": [],
+  "description": "Index CoMapeo documents in a SQLite database",
+  "keywords": [
+    "comapeo",
+    "sqlite",
+    "indexer"
+  ],
   "license": "MIT",
   "author": "Awana Digital",
   "repository": {

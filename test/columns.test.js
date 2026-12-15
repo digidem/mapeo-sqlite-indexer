@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
+import Database from 'better-sqlite3'
+
+import { SqliteIndexer } from '../index.js'
 import { create } from './helpers.js'
 
 const base = { versionId: '1', links: [], updatedAt: '2026-01-01' }
@@ -94,4 +97,30 @@ test('a batch that throws is rolled back', () => {
     'no doc from the failed batch is indexed',
   )
   assert.equal(indexer.isLinked('2'), false, 'nor are its backlinks')
+})
+
+test('table and column names that need quoting in SQL', () => {
+  const db = new Database(':memory:')
+  db.exec(
+    `CREATE TABLE "my docs" (
+      docId TEXT PRIMARY KEY NOT NULL, versionId TEXT NOT NULL,
+      links TEXT NOT NULL, forks TEXT NOT NULL, updatedAt TEXT NOT NULL,
+      "order" INTEGER
+    );
+    CREATE TABLE "my-backlinks" (versionId TEXT PRIMARY KEY NOT NULL);`,
+  )
+  /** @type {SqliteIndexer<import('./helpers.js').Doc>} */
+  const indexer = new SqliteIndexer(db, {
+    docTableName: 'my docs',
+    backlinkTableName: 'my-backlinks',
+  })
+  indexer.batch([
+    { ...base, docId: 'A', order: 1 },
+    { ...base, docId: 'A', versionId: '2', links: ['1'], order: 2 },
+  ])
+  assert.deepEqual(db.prepare('SELECT * FROM "my docs"').all(), [
+    { ...stored, docId: 'A', versionId: '2', links: '["1"]', order: 2 },
+  ])
+  indexer.deleteAll()
+  assert.equal(indexer.isLinked('1'), false)
 })
