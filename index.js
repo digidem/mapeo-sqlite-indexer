@@ -66,6 +66,10 @@ export class SqliteIndexer {
     const backlinkTable = quote(backlinkTableName)
     const docColumns = getColumns(db, docTableName)
     assertMatchingSchema(docTableName, docColumns, docSchema)
+    assert(
+      docColumns.filter((column) => column.pk > 0).length === 1,
+      `Table '${docTableName}' must have docId as its only primary key column`,
+    )
     const backlinkColumns = getColumns(db, backlinkTableName)
     assert(
       backlinkColumns.length === 1,
@@ -87,9 +91,14 @@ export class SqliteIndexer {
       FROM ${docTable}
       WHERE docId = ?`,
     )
+    // An upsert updates the row in place, where REPLACE deletes and re-inserts
     this.#writeDocSql = db.prepare(
-      `REPLACE INTO ${docTable} (${columns.join(',')})
-      VALUES (${values.join(',')})`,
+      `INSERT INTO ${docTable} (${columns.join(',')})
+      VALUES (${values.join(',')})
+      ON CONFLICT (docId) DO UPDATE SET ${columns
+        .filter((name) => name !== '"docId"')
+        .map((name) => `${name} = excluded.${name}`)
+        .join(',')}`,
     )
     this.#updateForksSql = db.prepare(
       `UPDATE ${docTable} SET forks = ? WHERE docId = ?`,
